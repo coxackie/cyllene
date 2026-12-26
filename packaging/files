@@ -6,6 +6,7 @@ README.md
 VERSION
 cyllene.pc.in
 docs/API.md
+docs/GPL-3.0.txt
 docs/GUIDE.md
 docs/TESTING.md
 include/cyllene/cyllene.h

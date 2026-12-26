@@ -5,6 +5,7 @@ PREFIX ?= /usr/local
 LIBDIR ?= $(PREFIX)/lib
 DESTDIR ?=
 DOCDIR := $(DESTDIR)$(PREFIX)/share/doc/cyllene
+LICENSEDIR := $(DESTDIR)$(PREFIX)/share/licenses/cyllene
 DOCS := README.md CHANGELOG.md CONTRIBUTING.md
 GUIDES := docs/GUIDE.md docs/API.md docs/TESTING.md
 
@@ -70,17 +71,18 @@ install: $(INSTALL_CLI) $(PC)
 	install -Dm644 -t "$(DOCDIR)" $(DOCS)
 	install -Dm644 -t "$(DOCDIR)/docs" $(GUIDES)
 	install -Dm644 -t "$(DOCDIR)/packaging" packaging/README.md
+	install -Dm644 -t "$(LICENSEDIR)" LICENSE docs/GPL-3.0.txt
 	ln -sfn ../../licenses/cyllene/LICENSE "$(DOCDIR)/LICENSE"
-	install -Dm644 LICENSE "$(DESTDIR)$(PREFIX)/share/licenses/cyllene/LICENSE"
+	ln -sfn ../../../licenses/cyllene/GPL-3.0.txt "$(DOCDIR)/docs/GPL-3.0.txt"
 
 uninstall:
 	$(RM) "$(DESTDIR)$(PREFIX)/bin/cyllene" "$(DESTDIR)$(PREFIX)/include/cyllene/cyllene.h" \
 	      "$(DESTDIR)$(LIBDIR)/$(SONAME)" "$(DESTDIR)$(LIBDIR)/libcyllene.so" \
 	      "$(DESTDIR)$(LIBDIR)/pkgconfig/cyllene.pc" \
-	      "$(DESTDIR)$(PREFIX)/share/licenses/cyllene/LICENSE" \
-	      $(addprefix "$(DOCDIR)/",$(DOCS) $(GUIDES) packaging/README.md LICENSE)
+	      "$(LICENSEDIR)/LICENSE" "$(LICENSEDIR)/GPL-3.0.txt" \
+	      $(addprefix "$(DOCDIR)/",$(DOCS) $(GUIDES) packaging/README.md LICENSE docs/GPL-3.0.txt)
 	rmdir "$(DESTDIR)$(PREFIX)/include/cyllene" "$(DOCDIR)/packaging" "$(DOCDIR)/docs" "$(DOCDIR)" \
-	      "$(DESTDIR)$(PREFIX)/share/licenses/cyllene" 2>/dev/null || :
+	      "$(LICENSEDIR)" 2>/dev/null || :
 
 $(BUILD)/test-engine.o: tests/test-engine.c | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@

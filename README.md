@@ -54,4 +54,5 @@ a native Jupyter notebook editor.
 human-led. AI tools are used extensively to write the code.
 
 Copyright © 2026 Cyllene contributors. [GNU Lesser General Public License](LICENSE),
-version 3 or later. Third-party kernels and runtimes have their own terms.
+version 3 or later. The LGPL incorporates the [GPLv3 terms](docs/GPL-3.0.txt).
+Third-party kernels and runtimes have their own terms.

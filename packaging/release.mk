@@ -43,9 +43,13 @@ aur-local aur: distcheck
 		base=''; \
 		cp "$(DIST_DIR)/$(DIST_FILE)" "$$out/"; \
 	else \
-		test -s LICENSE && grep -qx LICENSE packaging/files && ! grep -q LicenseRef-Unspecified packaging/PKGBUILD.in || { echo 'Resolve licensing before distribution.' >&2; exit 1; }; \
+		for notice in LICENSE docs/GPL-3.0.txt; do \
+			test -s "$$notice" && grep -Fxq "$$notice" packaging/files || { echo "Missing license text: $$notice" >&2; exit 1; }; \
+		done; \
+		if grep -q LicenseRef-Unspecified packaging/PKGBUILD.in; then echo 'Resolve licensing before distribution.' >&2; exit 1; fi; \
 		base='$$url/releases/download/v$$pkgver/'; \
 		install -m644 LICENSE "$$out/LICENSE"; \
+		printf '\n' >> "$$out/LICENSE"; cat docs/GPL-3.0.txt >> "$$out/LICENSE"; \
 	fi; \
 	printf '%s\n' '$(PKGREL)' | grep -Eq '^[1-9][0-9]*$$'; \
 	read -r hash _ < "$(DIST_DIR)/$(DIST_FILE).sha256"; \

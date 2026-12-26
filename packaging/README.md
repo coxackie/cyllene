@@ -30,19 +30,23 @@ make -j4
 make check
 make PREFIX=/usr DESTDIR="$PWD/stage" install
 cmp LICENSE stage/usr/share/licenses/cyllene/LICENSE
+cmp docs/GPL-3.0.txt stage/usr/share/licenses/cyllene/GPL-3.0.txt
+cmp docs/GPL-3.0.txt stage/usr/share/doc/cyllene/docs/GPL-3.0.txt
 LD_LIBRARY_PATH="$PWD/stage/usr/lib" stage/usr/bin/cyllene --version
 readelf -d stage/usr/bin/cyllene
 readelf -d stage/usr/lib/libcyllene.so.0
 make PREFIX=/usr DESTDIR="$PWD/stage" uninstall
 test ! -e stage/usr/share/licenses/cyllene/LICENSE
+test ! -e stage/usr/share/licenses/cyllene/GPL-3.0.txt
+test ! -L stage/usr/share/doc/cyllene/docs/GPL-3.0.txt
 ```
 
 Check the SONAME (`libcyllene.so.0`), exported symbols against the previous
 ABI, absence of installed RUNPATH and the [pkg-config API marker](../docs/API.md#linking).
 Compile a consumer against a fresh prefix and run discovery with and without
-installed kernels. Check that the source and package include [LICENSE](../LICENSE)
-with LGPLv3 and its incorporated GPLv3 terms, and the Arch recipe `packaging/PKGBUILD.in`
-declares `LGPL-3.0-or-later`.
+installed kernels. Check that the source and package include both the
+[LGPLv3](../LICENSE) and the [GPLv3 terms it incorporates](../docs/GPL-3.0.txt).
+The Arch recipe `packaging/PKGBUILD.in` declares `LGPL-3.0-or-later`.
 
 Run `make live SUITE=all` and `make live-comm SUITE=all` where trusted Python,
 Julia and R kernels are available. Check IPC separately. The optional Wolfram
@@ -95,7 +99,8 @@ digest. Run `makepkg -D build/aur --verifysource` with a fresh `SRCDEST`
 so it verifies the public download, not a cached archive. Stop on any mismatch.
 
 Compare `build/aur/` with the independent AUR checkout in
-`.private/aur/cyllene/`. Copy only `PKGBUILD`, `.SRCINFO` and `LICENSE`
-after review. `make aur` never edits that checkout or publishes anything.
+`.private/aur/cyllene/`. Copy only the generated `PKGBUILD`, `.SRCINFO`
+and `LICENSE` after review. The AUR `LICENSE` combines both texts; do not
+substitute the source tree's LGPL file alone. `make aur` never edits that checkout or publishes anything.
 Submit manually, without `aur-local`, tarballs or binaries. Increment `PKGREL`
 for packaging-only revisions and reset it to `1` for a new upstream version.
