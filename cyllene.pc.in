@@ -1,0 +1,12 @@
+prefix=@PREFIX@
+libdir=@LIBDIR@
+includedir=${prefix}/include
+public_api=0.1
+
+Name: Cyllene
+Description: Headless C client library for local Jupyter kernels
+URL: https://github.com/coxackie/cyllene
+Version: @VERSION@
+Requires: gio-2.0 json-glib-1.0
+Libs: -L${libdir} -lcyllene
+Cflags: -I${includedir}

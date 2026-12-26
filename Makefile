@@ -1,0 +1,130 @@
+CC ?= cc
+BUILD ?= build
+VERSION := $(strip $(file <VERSION))
+PREFIX ?= /usr/local
+LIBDIR ?= $(PREFIX)/lib
+DESTDIR ?=
+DOCDIR := $(DESTDIR)$(PREFIX)/share/doc/cyllene
+DOCS := README.md CHANGELOG.md CONTRIBUTING.md
+GUIDES := docs/GUIDE.md docs/API.md docs/TESTING.md
+
+PACKAGES := 'gio-unix-2.0 >= 2.76' 'json-glib-1.0 >= 1.10' 'libzmq >= 4.3'
+CPPFLAGS += -DGLIB_VERSION_MIN_REQUIRED=GLIB_VERSION_2_76 -DGLIB_VERSION_MAX_ALLOWED=GLIB_VERSION_2_76
+CPPFLAGS += -D_GNU_SOURCE -Iinclude -Isrc $(shell pkg-config --cflags $(PACKAGES))
+CFLAGS ?= -O2 -g
+CFLAGS += -std=c23 -fPIC -Wall -Wextra -Wpedantic -Wformat=2 -MMD -MP
+LDLIBS += $(shell pkg-config --libs $(PACKAGES))
+ifneq ($(SANITIZE),)
+CFLAGS += -fsanitize=$(SANITIZE) -fno-omit-frame-pointer
+LDFLAGS += -fsanitize=$(SANITIZE)
+endif
+
+ENGINE := $(addprefix $(BUILD)/,spec.o process.o wire.o kernel.o editor.o history.o input.o comm.o session.o)
+SONAME := libcyllene.so.0
+LIB := $(BUILD)/libcyllene.so
+CLI := $(BUILD)/cyllene
+INSTALL_CLI := $(BUILD)/cyllene-install
+PC := $(BUILD)/cyllene.pc
+CLI_RUNPATH ?= -Wl,-rpath,'$$ORIGIN'
+TEST := $(BUILD)/test-engine
+
+.PHONY: all install uninstall check live live-comm live-n7 live-python-isolated load sanitize clean
+all: $(CLI) $(INSTALL_CLI) $(PC) compile_flags.txt
+
+$(BUILD)/cli.o compile_flags.txt: private CPPFLAGS += -DCYLLENE_VERSION='"$(VERSION)"'
+$(BUILD)/cli.o compile_flags.txt: VERSION
+
+# Let clangd see the same include paths and C dialect as the compiler.
+compile_flags.txt: Makefile
+	@printf '%s\n' $(CPPFLAGS) $(filter -std=%,$(CFLAGS)) > $@
+
+$(BUILD):
+	mkdir -p $@
+
+$(BUILD)/%.o: src/%.c | $(BUILD)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
+
+$(BUILD)/$(SONAME): $(ENGINE) src/cyllene.map
+	$(CC) $(LDFLAGS) -shared -Wl,-soname,$(SONAME),-z,defs,--version-script=src/cyllene.map -o $@ $(ENGINE) $(LDLIBS)
+
+$(LIB): $(BUILD)/$(SONAME)
+	ln -sf $(SONAME) $@
+
+# Never install the build-tree executable with its $ORIGIN search path.
+$(INSTALL_CLI): private override CLI_RUNPATH :=
+$(CLI) $(INSTALL_CLI): $(BUILD)/cli.o $(LIB)
+	$(CC) $(LDFLAGS) -o $@ $< -L$(BUILD) -lcyllene $(CLI_RUNPATH) $(LDLIBS)
+
+# The install layout can change between invocations without a clean build.
+.PHONY: $(PC)
+$(PC): cyllene.pc.in VERSION | $(BUILD)
+	sed -e 's|@PREFIX@|$(PREFIX)|g' -e 's|@LIBDIR@|$(LIBDIR)|g' \
+	    -e 's|@VERSION@|$(VERSION)|g' $< > $@
+
+install: $(INSTALL_CLI) $(PC)
+	install -Dm755 $(BUILD)/$(SONAME) "$(DESTDIR)$(LIBDIR)/$(SONAME)"
+	ln -sfn $(SONAME) "$(DESTDIR)$(LIBDIR)/libcyllene.so"
+	install -Dm755 $(INSTALL_CLI) "$(DESTDIR)$(PREFIX)/bin/cyllene"
+	install -Dm644 include/cyllene/cyllene.h "$(DESTDIR)$(PREFIX)/include/cyllene/cyllene.h"
+	install -Dm644 $(PC) "$(DESTDIR)$(LIBDIR)/pkgconfig/cyllene.pc"
+	install -Dm644 -t "$(DOCDIR)" $(DOCS)
+	install -Dm644 -t "$(DOCDIR)/docs" $(GUIDES)
+	install -Dm644 -t "$(DOCDIR)/packaging" packaging/README.md
+	ln -sfn ../../licenses/cyllene/LICENSE "$(DOCDIR)/LICENSE"
+	install -Dm644 LICENSE "$(DESTDIR)$(PREFIX)/share/licenses/cyllene/LICENSE"
+
+uninstall:
+	$(RM) "$(DESTDIR)$(PREFIX)/bin/cyllene" "$(DESTDIR)$(PREFIX)/include/cyllene/cyllene.h" \
+	      "$(DESTDIR)$(LIBDIR)/$(SONAME)" "$(DESTDIR)$(LIBDIR)/libcyllene.so" \
+	      "$(DESTDIR)$(LIBDIR)/pkgconfig/cyllene.pc" \
+	      "$(DESTDIR)$(PREFIX)/share/licenses/cyllene/LICENSE" \
+	      $(addprefix "$(DOCDIR)/",$(DOCS) $(GUIDES) packaging/README.md LICENSE)
+	rmdir "$(DESTDIR)$(PREFIX)/include/cyllene" "$(DOCDIR)/packaging" "$(DOCDIR)/docs" "$(DOCDIR)" \
+	      "$(DESTDIR)$(PREFIX)/share/licenses/cyllene" 2>/dev/null || :
+
+$(BUILD)/test-engine.o: tests/test-engine.c | $(BUILD)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
+
+$(BUILD)/synthetic-kernel: tests/synthetic-kernel.c $(BUILD)/wire.o
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ $^ $(LDLIBS)
+
+$(TEST): $(BUILD)/test-engine.o $(ENGINE) | $(BUILD)/synthetic-kernel $(CLI)
+	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
+
+check: $(TEST) $(CLI)
+	$(TEST)
+	$(CLI) --help >/dev/null
+	version=$$($(CLI) --version) && test "$$version" = "cyllene $(VERSION)"
+
+$(BUILD)/test-live $(BUILD)/test-editor-live $(BUILD)/test-comm-live $(BUILD)/test-n7-live $(BUILD)/test-load: $(BUILD)/test-%: tests/test-%.c $(LIB) include/cyllene/cyllene.h
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ $< -L$(BUILD) -lcyllene $(CLI_RUNPATH) $(LDLIBS)
+
+SUITE ?= python
+LIVE_API := $(if $(filter python all,$(SUITE)),$(BUILD)/test-live)
+LIVE_EDITOR := $(if $(filter python all wolfram,$(SUITE)),$(BUILD)/test-editor-live)
+live: $(CLI) $(LIVE_API) $(LIVE_EDITOR)
+	python3 tests/live.py $(CLI) $(SUITE) $(if $(TRANSPORT),--transport $(TRANSPORT)) \
+		$(if $(LIVE_API),--api $(LIVE_API)) $(if $(LIVE_EDITOR),--editor $(LIVE_EDITOR))
+
+live-comm: $(CLI) $(BUILD)/test-comm-live
+	python3 tests/live.py $(CLI) $(SUITE) $(if $(TRANSPORT),--transport $(TRANSPORT)) --comm $(BUILD)/test-comm-live
+
+live-n7: $(BUILD)/test-n7-live
+	python3 -I -B tests/n7-live.py --live-python3 $<
+
+live-python-isolated: $(CLI) $(BUILD)/test-live $(BUILD)/test-editor-live $(BUILD)/test-comm-live
+	python3 -I -B tests/n7-live.py --regression $(or $(TRANSPORT),tcp) $^
+
+load: $(BUILD)/test-load
+	python3 tests/load.py $< $(if $(TRANSPORT),--transport $(TRANSPORT))
+
+sanitize:
+	$(MAKE) BUILD=build/sanitize SANITIZE=address,undefined check
+
+clean:
+	rm -rf build compile_flags.txt
+
+-include $(ENGINE:.o=.d) $(BUILD)/cli.d $(BUILD)/test-engine.d
+
+DIST_NAME := cyllene
+include packaging/release.mk
