@@ -12,7 +12,9 @@ make check                    # GLib tests, no installed kernels needed
 make sanitize                 # separate ASan/UBSan build and offline tests
 ```
 
-The following **optional live tests** run real code and require Python 3 as a driver plus the selected kernels. Choose only the tests for trusted kernels you want to start. No live suite runs as part of `make check` or packaging.
+The following **optional live tests** run real code and require Python 3 as a driver plus the selected kernels. No live suite runs as part of `make check` or packaging.
+
+Before running `make live` or `make live-comm`, inspect `build/cyllene list` and check that you trust the selected registrations. Python uses the `python3` ID. The Julia and R suites each use the **first listed kernel whose language matches**, including in `SUITE=all`. To test a specific ID instead, see [Checking another kernel](#checking-another-kernel).
 
 ```sh
 make live-n7                  # opt-in isolated ipykernel, private in-memory history only
@@ -54,7 +56,7 @@ Each language suite interrupts a running cell, checks the kernel PID and saved s
 
 `build/test-engine -p /editor` selects the signed synthetic editor tests: Unicode spans, MIME data, both reply orders, malformed and late replies, timeouts, cancellation, stale results, Run priority, child exit and restart. The Python and Wolfram suites also run `tests/test-editor-live.c`, a public blocking API consumer. Each test mixes all three queries with actual execution on one kernel and verifies state and execution counts. The async cases use the offline peer.
 
-**Optional, not required for the first beta:** With a separate development build of Lysithea, `make live SUITE=wolfram` uses TCP and requires an activated Wolfram Engine. It selects only the `lysithea` kernelspec (display name **Wolfram Language (Lysithea)**), never the first kernel matching a language. It is excluded from `all` and refuses to start if it detects an active Wolfram kernel. Run it separately from other licensed tests. It exercises editor queries, interruption of `Pause` and a CPU loop, warning recovery, LaTeX, PNG, restart and shutdown.
+**Optional Wolfram suite:** `make live SUITE=wolfram` uses TCP and requires [Lysithea](https://github.com/coxackie/lysithea) and an activated Wolfram Engine. It selects only the `lysithea` kernelspec (display name **Wolfram Language (Lysithea)**), never the first kernel matching a language. It is excluded from `all` and refuses to start if it detects an active Wolfram kernel. Run it separately from other licensed tests. It exercises editor queries, interruption of `Pause` and a CPU loop, warning recovery, LaTeX, PNG, restart and shutdown.
 
 ### Optional async load tests
 

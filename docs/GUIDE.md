@@ -53,7 +53,9 @@ By default `run` writes JSON Lines: `session`, `request`, `type`, `content`. Str
 
 Use `--plain` for terminal output. Cell streams go to the corresponding stdout or stderr without added line breaks. Embedded NULs appear as `␀` in plain mode only. Results, displays and display updates print their `text/plain` representation, if present. Status, code echoes and reply envelopes are omitted. Cell errors print a short diagnostic on stderr; use JSON Lines for full tracebacks and rich output.
 
-Cyllene sets `JPY_PARENT_PID` and discards native kernel stdout banners. Kernel stderr remains visible in both modes, including transport warnings. Any failed cell makes the exit status 1, **without skipping subsequent cells**. The last two examples intentionally exit 1. Ctrl+C and SIGTERM stop the run, clean up and exit 130 and 143 respectively.
+Cyllene sets `JPY_PARENT_PID` and discards native kernel stdout banners. Kernel stderr remains visible in both modes, including transport warnings.
+
+A recoverable cell error sets the exit status to 1 but lets later cells run. The last two examples intentionally exit 1. An execution failure, such as a broken connection or exceeding the CLI’s **120-second limit per request**, stops the sequence. Ctrl+C and SIGTERM stop the run, clean up and exit 130 and 143 respectively.
 
 ## Install and uninstall
 
@@ -95,6 +97,15 @@ make uninstall PREFIX=/usr LIBDIR=/usr/lib64 DESTDIR="$PWD/stage"
 
 ### Arch Linux
 
-The [independent Arch recipe](../packaging/README.md#independent-arch-package) builds `cyllene` from the versioned source archive, not the checkout. It packages the library, header, pkg-config file and CLI together; run tests separately. Do not mix a source install and a package in the same prefix.
+The [cyllene AUR package](https://aur.archlinux.org/packages/cyllene) includes the CLI, library, header and pkg-config file. Don’t mix a manual installation and a package in the same prefix.
 
-Older private packages can have **the same filename** or a higher version. Use a fresh package directory and explicitly replace them, not an automatic upgrade. If a private build of [Iocaste](https://github.com/coxackie/iocaste) depends on `cyllene>=0.7.0`, replace both packages together or remove the old Iocaste before switching.
+Install `base-devel` and `git`, then clone the recipe:
+
+```sh
+git clone https://aur.archlinux.org/cyllene.git
+cd cyllene
+```
+
+Review the `PKGBUILD` and accompanying files. If you trust them, run `makepkg -si` as a regular user. `makepkg` can install dependencies from the official repositories, but it doesn’t fetch AUR packages.
+
+**Replacing a private build:** Older packages can have **the same filename** or a higher version. Use a fresh package directory and replace them explicitly. If an old [Iocaste](https://github.com/coxackie/iocaste) requires `cyllene>=0.7.0`, replace both packages together or remove that Iocaste before switching.
