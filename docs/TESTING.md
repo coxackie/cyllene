@@ -76,6 +76,15 @@ Discovery is not a compatibility test. Select a trusted ID from `cyllene list` a
 ```sh
 python3 tests/probe.py python3 'print(42)' 42 build/cyllene
 python3 tests/probe.py ir '6 * 7' '[1] 42' build/cyllene
+python3 tests/probe.py rust '6 * 7' 42 build/cyllene
 ```
 
 The probe checks the CLI's JSON Lines for a consistent session, distinct requests, busy then idle, one successful shell reply (either arrival order relative to idle), no IOPub error and the expected text. It accepts `execute_result`, `display_data` or joined stdout and checks process and file cleanup. It uses default TCP, not IPC. A pass covers this workload only; a kernel without plain output needs a different workload or MIME check. State, error recovery, interrupts, restart and optional features need separate tests. Keep kernel-specific examples in tests, not client dispatch.
+
+### Checking interruption and shutdown
+
+To compare settings, copy a trusted registration (including its resources) to `kernels/<same-id>/` under a temporary data directory. Edit only the copy and set `JUPYTER_PATH` to that data directory for the test command. The [first valid registration wins](GUIDE.md#run-a-local-kernel). Check the next cell's result and session, not just an interrupt acknowledgement. Check the client's exit status too: correct output can precede a shutdown failure.
+
+- **Deno 2.9.10:** use TCP. The generated registration defaults to signals, which terminated this kernel in testing. With `"interrupt_mode": "message"` at the top level of `kernel.json`, interrupting a CPU loop preserved state. Interrupting a suspended `await` can still [leave execution pending](https://github.com/denoland/deno/issues/37285). Stop the run and start a fresh session if necessary; this loses live variables.
+- **bash_kernel 0.10.0 with ipykernel 7.4.0:** a Python stream flush during shutdown can exceed the [five-second grace period](API.md#protocol-and-limits). In the Bash copy only, inserting `"--IPKernelApp.outstream_class=None"` before `"-f"` in `argv` avoided the delay. Bash sends its own output messages; this disables forwarding of the wrapper's Python streams. Do not apply it to ordinary Python kernels.
+- **Evcxr 0.23.0 (Rust, Linux x86-64 release binary):** use TCP; this build rejected IPC. Keep the generated `"interrupt_mode": "message"`. Interrupting a running cell stopped the evaluation subprocess, not the Jupyter kernel. The next request could call an earlier function, but a `let` binding was gone. Restart cleared both. The first execution count was 2, including after restart; check the kernel's count rather than assuming 1.
