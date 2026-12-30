@@ -8,6 +8,7 @@ typedef struct {
     CyQueryKind kind;
     char *id;
     gint64 deadline;
+    GCancellable *dismiss;  /* Owned for session queries, NULL for blocking calls. */
     /* One passive IOPub message withdrawn when this query's wait ended. */
     CyMessage comm;
     gint comm_generation;

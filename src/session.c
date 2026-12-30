@@ -229,44 +229,31 @@ static CylleneResult execute_request(CylleneSession *session, GTask *task, GErro
     return result;
 }
 
-typedef struct {
-    CyQuery *query;
-    GCancellable *dismiss;
-} QueryTask;
-
-static void query_task_free(gpointer data)
-{
-    QueryTask *idle = data;
-    cy_query_free(idle->query);
-    g_object_unref(idle->dismiss);
-    g_free(idle);
-}
-
 /* Consumes the worker's task reference. */
 static void serve_query(CylleneKernel *kernel, GTask *task)
 {
     CylleneSession *session = g_task_get_source_object(task);
     CyComms *comms = session->comms;
-    QueryTask *idle = g_task_get_task_data(task);
+    CyQuery *query = g_task_get_task_data(task);
     GCancellable *caller = g_task_get_cancellable(task);
-    gulong id = caller ? g_cancellable_connect(caller, G_CALLBACK(cancel_operation), idle->dismiss, NULL) : 0;
+    gulong id = caller ? g_cancellable_connect(caller, G_CALLBACK(cancel_operation), query->dismiss, NULL) : 0;
     g_autoptr(GError) error = NULL;
-    gboolean history = g_task_get_source_tag(task) == &history_tag;
-    gpointer result = history ? cy_history_run(kernel, idle->query, idle->dismiss, &error)
-                              : cy_query_run(kernel, idle->query, idle->dismiss, &error);
+    gboolean history = query->kind == CY_HISTORY;
+    gpointer result = history ? cy_history_run(kernel, query, query->dismiss, &error)
+                              : cy_query_run(kernel, query, query->dismiss, &error);
     if (id)
         g_cancellable_disconnect(caller, id);
     if (result)
         g_task_return_pointer(task, result, history ? (GDestroyNotify)cyllene_history_free
-                                                   : cy_query_destroy_notify(idle->query->kind));
+                                                   : cy_query_destroy_notify(query->kind));
     else
         g_task_return_error(task, g_steal_pointer(&error));
 
     /* Preserve IOPub order without pinning the session while its owner is
      * idle. Dropping the last reference must still withdraw this delivery. */
-    g_auto(CyMessage) message = idle->query->comm;
-    CyCommDelivery d = { .message = &message, .generation = idle->query->comm_generation };
-    idle->query->comm = (CyMessage){0};
+    g_auto(CyMessage) message = query->comm;
+    CyCommDelivery d = { .message = &message, .generation = query->comm_generation };
+    query->comm = (CyMessage){0};
     g_object_unref(task);
     if (d.generation)
         cy_comms_forward(comms, &d);
@@ -631,13 +618,11 @@ static void query_async(CylleneSession *session, CyQueryKind kind, const void *r
         return;
     }
     dismiss_query(session);
-    QueryTask *idle = g_new0(QueryTask, 1);
-    idle->query = query;
-    idle->dismiss = g_cancellable_new();
-    session->latest = g_strdup(idle->query->id);
-    session->dismiss = g_object_ref(idle->dismiss);
+    query->dismiss = g_cancellable_new();
+    session->latest = g_strdup(query->id);
+    session->dismiss = g_object_ref(query->dismiss);
     g_set_object(&session->query_caller, cancellable);
-    g_task_set_task_data(task, idle, query_task_free);
+    g_task_set_task_data(task, query, (GDestroyNotify)cy_query_free);
     enqueue(session, g_steal_pointer(&task), TRUE);
 }
 
@@ -646,8 +631,8 @@ static gpointer query_finish(CylleneSession *session, GAsyncResult *result, CyQu
     g_return_val_if_fail(g_task_is_valid(result, session), NULL);
     gpointer tag = kind == CY_HISTORY ? &history_tag : &editor_tags[kind];
     g_return_val_if_fail(g_async_result_is_tagged(result, tag), NULL);
-    QueryTask *idle = g_task_get_task_data(G_TASK(result));
-    if (idle && g_cancellable_set_error_if_cancelled(idle->dismiss, error))
+    CyQuery *query = g_task_get_task_data(G_TASK(result));
+    if (query && g_cancellable_set_error_if_cancelled(query->dismiss, error))
         return NULL;  /* A reply may already have been posted when Run won. */
     return g_task_propagate_pointer(G_TASK(result), error);
 }

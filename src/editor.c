@@ -36,6 +36,7 @@ void cy_query_free(CyQuery *query)
         g_free((gpointer)query->history.pattern);
     else
         clear_snapshot(&query->snapshot);
+    g_clear_object(&query->dismiss);
     g_free(query->id);
     g_free(query);
 }

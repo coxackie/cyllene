@@ -516,6 +516,12 @@ static void session_stop(SessionTest *test)
     g_assert_no_error(error);
 }
 
+static void session_stop_and_clear(SessionTest *test)
+{
+    session_stop(test);
+    session_clear(test);
+}
+
 static gboolean session_event(const CylleneEvent *event, gpointer data, GError **error)
 {
     Request *request = data;
@@ -576,8 +582,7 @@ static void session_fifo(void)
     expect_request(&third, CYLLENE_OK, 0, "ok", "busy display_data idle");
     g_assert_cmpuint(first.order, <, second.order);
     g_assert_cmpuint(second.order, <, third.order);
-    session_stop(&test);
-    session_clear(&test);
+    session_stop_and_clear(&test);
 }
 
 static void session_interrupt(void)
@@ -595,8 +600,7 @@ static void session_interrupt(void)
     expect_request(&queued, CYLLENE_FAILED, G_IO_ERROR_CANCELLED, "", "");
     submit(&test, &next, "routing", NULL, NULL);
     expect_request(&next, CYLLENE_OK, 0, "ok", "busy display_data idle");
-    session_stop(&test);
-    session_clear(&test);
+    session_stop_and_clear(&test);
 }
 
 static void session_busy_shutdown(void)
@@ -643,8 +647,7 @@ static void session_event_error(void)
     Request late;
     submit(&test, &late, "must-not-run", NULL, NULL);
     expect_request(&late, CYLLENE_FAILED, G_IO_ERROR_CLOSED, "", "");
-    session_stop(&test);
-    session_clear(&test);
+    session_stop_and_clear(&test);
 }
 
 typedef struct {
@@ -759,8 +762,7 @@ static void session_starved(gconstpointer data)
     int code = cancel ? G_IO_ERROR_CANCELLED : G_IO_ERROR_TIMED_OUT;
     g_assert_error(error, G_IO_ERROR, code);
     g_source_destroy(redraw);
-    session_stop(&test);
-    session_clear(&test);
+    session_stop_and_clear(&test);
 }
 
 static void session_release(void)
@@ -1217,8 +1219,7 @@ static void session_drain_exit(gconstpointer data)
         g_main_context_iteration(test.context, TRUE);
     expect_stop_exit(&test, transport);
     expect_request(&active, CYLLENE_FAILED, G_IO_ERROR_CANCELLED, "", "busy");
-    session_stop(&test);
-    session_clear(&test);
+    session_stop_and_clear(&test);
 }
 
 static void session_interrupt_exit(gconstpointer data)
@@ -1315,8 +1316,7 @@ static void editor_session(void)
     g_autoptr(CylleneCompletion) restarted = session_completion(&test);
     g_assert_cmpstr(second->reply.session, !=, restarted->reply.session);
     g_assert_false(cyllene_session_editor_is_current(test.session, &second->reply, &cell));
-    session_stop(&test);
-    session_clear(&test);
+    session_stop_and_clear(&test);
 }
 
 static void editor_async_errors(void)
@@ -1343,8 +1343,7 @@ static void editor_async_errors(void)
     submit(&test, &run, "reply-first", NULL, NULL);
     expect_request(&run, CYLLENE_OK, 0, "ok", "busy stream future_extension idle");
     g_assert_false(cyllene_session_editor_is_current(test.session, &fresh->reply, &cell));
-    session_stop(&test);
-    session_clear(&test);
+    session_stop_and_clear(&test);
 }
 
 /* Do not dispatch the result: wait for either a queued callback on our private
@@ -1387,8 +1386,7 @@ static void editor_cancel(void)
     Request run;
     submit(&test, &run, "reply-first", NULL, NULL);
     expect_request(&run, CYLLENE_OK, 0, "ok", "busy stream future_extension idle");
-    session_stop(&test);
-    session_clear(&test);
+    session_stop_and_clear(&test);
 }
 
 static void editor_exit(void)
@@ -1405,8 +1403,7 @@ static void editor_exit(void)
     Request run;
     submit(&test, &run, "reply-first", NULL, NULL);
     expect_request(&run, CYLLENE_FAILED, G_IO_ERROR_CLOSED, NULL, "");
-    session_stop(&test);
-    session_clear(&test);
+    session_stop_and_clear(&test);
 }
 
 static void editor_supersede(void)
@@ -1421,8 +1418,7 @@ static void editor_supersede(void)
     g_assert_false(cyllene_session_editor_is_current(test.session, &latest->reply, &cell));
     session_completeness(&test);
     expect_completion_error(&older, G_IO_ERROR_CANCELLED);
-    session_stop(&test);
-    session_clear(&test);
+    session_stop_and_clear(&test);
 }
 
 static void editor_preempt(void)
@@ -2064,8 +2060,7 @@ static void history_comm(gconstpointer data)
     withdraw_history_comm(&t, GPOINTER_TO_INT(data), &count);
     session_completeness(&t);  /* Barrier: the comm must precede the next query. */
     g_assert_cmpuint(count, ==, 1);
-    session_stop(&t);
-    session_clear(&t);
+    session_stop_and_clear(&t);
 }
 
 static void history_comm_replace(void)
@@ -2078,8 +2073,7 @@ static void history_comm_replace(void)
     session_completeness(&t);
     g_assert_cmpuint(old, ==, 0);
     g_assert_cmpuint(current, ==, 0);
-    session_stop(&t);
-    session_clear(&t);
+    session_stop_and_clear(&t);
 }
 
 static void history_comm_release(void)
@@ -2113,8 +2107,7 @@ static void history_exit(void)
     submit(&test, &run, "must-not-run", NULL, NULL);
     expect_request(&run, CYLLENE_FAILED, G_IO_ERROR_CLOSED, "", "");
     g_assert_cmpuint(run.exits_at_completion, ==, 1);
-    session_stop(&test);
-    session_clear(&test);
+    session_stop_and_clear(&test);
 }
 
 static void history_async(void)
@@ -2340,8 +2333,7 @@ static void input_round(gconstpointer transport)
     session_start(&test);
     stale(test.session, old);
     g_assert_cmpuint(cyllene_session_observations(test.session), ==, 0);
-    session_stop(&test);
-    session_clear(&test);
+    session_stop_and_clear(&test);
 }
 
 static void input_interrupt(void)
@@ -2365,8 +2357,7 @@ static void input_interrupt(void)
         end_input(&t, i == 2 || i >= 4 ? CYLLENE_OK : CYLLENE_CELL_ERROR, 0);
         g_assert_cmpuint(t.opened, ==, i != 0);
     }
-    session_stop(&test);
-    session_clear(&test);
+    session_stop_and_clear(&test);
 }
 
 static void input_races(void)
@@ -2414,8 +2405,7 @@ static void input_races(void)
     end_input(&first, CYLLENE_CELL_ERROR, 0);
     g_assert_cmpuint(first.opened, ==, 0);
     g_assert_cmpint(cyllene_session_comm_state(a.session), ==, CYLLENE_COMM_READY);
-    session_stop(&a);
-    session_clear(&a);
+    session_stop_and_clear(&a);
 }
 
 static void input_limits(void)
@@ -2430,8 +2420,7 @@ static void input_limits(void)
     }
     end_input(&t, CYLLENE_FAILED, G_IO_ERROR_INVALID_DATA);
     g_assert_cmpuint(t.opened, ==, 64);
-    session_stop(&test);
-    session_clear(&test);
+    session_stop_and_clear(&test);
 
     test = (SessionTest){0};
     session_start(&test);
@@ -2439,16 +2428,14 @@ static void input_limits(void)
     wait_open(&t, 1);
     g_assert_true(cyllene_session_cancel_input(test.session, t.held, NULL));
     end_input(&t, CYLLENE_FAILED, G_IO_ERROR_FAILED);
-    session_stop(&test);
-    session_clear(&test);
+    session_stop_and_clear(&test);
 
     test = (SessionTest){0};
     session_start(&test);
     begin_input(&test, &t, "stdin-no-busy", NULL, NULL, 100, FALSE);
     end_input(&t, CYLLENE_FAILED, G_IO_ERROR_TIMED_OUT);
     g_assert_cmpuint(t.opened, ==, 0);
-    session_stop(&test);
-    session_clear(&test);
+    session_stop_and_clear(&test);
 }
 
 static void input_drain_exit(gconstpointer data)
@@ -2520,8 +2507,7 @@ static void input_exit_during_delivery(gconstpointer data)
     g_autoptr(GError) error = NULL;
     g_assert_false(cyllene_session_send_comm_finish(test.session, refused, &error));
     g_assert_error(error, G_IO_ERROR, G_IO_ERROR_CLOSED);
-    session_stop(&test);
-    session_clear(&test);
+    session_stop_and_clear(&test);
 }
 
 typedef struct {
@@ -2572,8 +2558,7 @@ static void final_delivery(gconstpointer data)
     g_assert_cmpint(cyllene_session_execute_finish(t.session, result, &error), ==, CYLLENE_FAILED);
     int code = cancel ? G_IO_ERROR_CANCELLED : G_IO_ERROR_TIMED_OUT;
     g_assert_error(error, G_IO_ERROR, code);
-    session_stop(&t);
-    session_clear(&t);
+    session_stop_and_clear(&t);
 }
 
 static void input_failures(void)
@@ -2617,8 +2602,7 @@ static void input_failures(void)
             g_autoptr(GAsyncResult) stopped = wait_ready(&stop);
             g_assert_true(cyllene_session_shutdown_finish(test.session, stopped, NULL));
         }
-        session_stop(&test);
-        session_clear(&test);
+        session_stop_and_clear(&test);
     }
 }
 
@@ -2779,6 +2763,14 @@ static void startup_failures(gconstpointer data)
     startup_failure(FALSE, ipc);
 }
 
+static void add_transports(const char *path, GTestDataFunc test)
+{
+    g_autofree char *tcp = g_strconcat(path, "/tcp", NULL);
+    g_autofree char *ipc = g_strconcat(path, "/ipc", NULL);
+    g_test_add_data_func(tcp, GINT_TO_POINTER(CYLLENE_TRANSPORT_TCP), test);
+    g_test_add_data_func(ipc, GINT_TO_POINTER(CYLLENE_TRANSPORT_IPC), test);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -2797,14 +2789,13 @@ int main(int argc, char **argv)
     g_test_add_data_func("/session/starved-timeout", GINT_TO_POINTER(FALSE), session_starved);
     g_test_add_data_func("/session/starved-cancel", GINT_TO_POINTER(TRUE), session_starved);
     g_test_add_func("/session/discover-release", session_release);
-    g_test_add_data_func("/session/idle-exit/tcp", GINT_TO_POINTER(CYLLENE_TRANSPORT_TCP), session_idle_exit);
-    g_test_add_data_func("/session/idle-exit/ipc", GINT_TO_POINTER(CYLLENE_TRANSPORT_IPC), session_idle_exit);
+    add_transports("/session/idle-exit", session_idle_exit);
     g_test_add_data_func("/session/idle-exit/run", GINT_TO_POINTER(FALSE), session_exit_race);
     g_test_add_data_func("/session/idle-exit/shutdown", GINT_TO_POINTER(TRUE), session_exit_race);
     g_test_add_func("/session/idle-exit/interactive-stop", input_idle_exit_shutdown);
     g_test_add_func("/session/active-exit", session_active_exit);
-    g_test_add_data_func("/session/interrupt-exit/tcp", GINT_TO_POINTER(CYLLENE_TRANSPORT_TCP), session_interrupt_exit);
-    g_test_add_data_func("/session/interrupt-exit/ipc", GINT_TO_POINTER(CYLLENE_TRANSPORT_IPC), session_interrupt_exit);
+    add_transports("/session/interrupt-exit", session_interrupt_exit);
+    add_transports("/session/drain-exit", session_drain_exit);
     g_test_add_func("/editor/blocking", editor_blocking);
     g_test_add_func("/editor/errors", editor_errors);
     g_test_add_func("/editor/session", editor_session);
@@ -2813,6 +2804,8 @@ int main(int argc, char **argv)
     g_test_add_func("/editor/exit", editor_exit);
     g_test_add_func("/editor/supersede", editor_supersede);
     g_test_add_func("/editor/preempt", editor_preempt);
+    add_transports("/editor/truncated-offsets", truncated_offsets);
+    add_transports("/editor/truncated-match", truncated_match);
     g_test_add_func("/comm/capture", comm_capture);
     g_test_add_func("/comm/limits", comm_limits);
     g_test_add_func("/comm/timeout-interrupt", comm_timeout);
@@ -2826,6 +2819,8 @@ int main(int argc, char **argv)
     g_test_add_data_func("/comm/exit-busy", GINT_TO_POINTER(CYLLENE_COMM_BUSY), comm_exit);
     g_test_add_data_func("/comm/exit-timeout", GINT_TO_POINTER(CYLLENE_COMM_TIMED_OUT), comm_exit);
     g_test_add_func("/comm/failed-run", comm_failed_run);
+    add_transports("/comm/drain-exit", comm_drain_exit);
+    add_transports("/comm/truncated-status", comm_truncated);
     g_test_add_func("/history/blocking", history_blocking);
     g_test_add_func("/history/errors", history_errors);
     g_test_add_func("/history/async", history_async);
@@ -2840,45 +2835,30 @@ int main(int argc, char **argv)
     g_test_add_data_func("/protocol/final-timeout", GINT_TO_POINTER(FALSE), blocking_final_delivery);
     g_test_add_data_func("/session/final-cancel", GINT_TO_POINTER(TRUE), final_delivery);
     g_test_add_data_func("/session/final-timeout", GINT_TO_POINTER(FALSE), final_delivery);
-    g_test_add_data_func("/input/tcp", GINT_TO_POINTER(CYLLENE_TRANSPORT_TCP), input_round);
-    g_test_add_data_func("/input/ipc", GINT_TO_POINTER(CYLLENE_TRANSPORT_IPC), input_round);
+    add_transports("/input", input_round);
     g_test_add_func("/input/interrupt", input_interrupt);
     g_test_add_func("/input/failures", input_failures);
     g_test_add_func("/input/races", input_races);
     g_test_add_func("/input/limits", input_limits);
+    add_transports("/input/drain-exit", input_drain_exit);
     g_test_add_func("/wire/signed-frames", wire_messages);
     g_test_add_func("/info/snapshot", kernel_info);
     g_test_add_func("/info/cli", info_cli);
-    g_test_add_data_func("/protocol/tcp", GINT_TO_POINTER(CYLLENE_TRANSPORT_TCP), protocol);
-    g_test_add_data_func("/protocol/ipc", GINT_TO_POINTER(CYLLENE_TRANSPORT_IPC), protocol);
+    add_transports("/protocol", protocol);
     g_test_add_func("/protocol/delayed-idle", delayed_idle);
     g_test_add_data_func("/protocol/no-idle", "no-idle", incomplete);
     g_test_add_data_func("/protocol/no-reply", "no-reply", incomplete);
+    add_transports("/protocol/drain-exit", drain_exit);
+    add_transports("/protocol/overlapping-probes", overlapping_probes);
+    add_transports("/protocol/unique-reply", unique_reply);
+    add_transports("/protocol/truncated-status", truncated_status);
     g_test_add_func("/process/invalid-transport", invalid_transport);
     g_test_add_data_func("/process/tcp/connection", GINT_TO_POINTER(CYLLENE_TRANSPORT_TCP), connection);
     g_test_add_data_func("/process/ipc/connection", GINT_TO_POINTER(CYLLENE_TRANSPORT_IPC), connection);
     g_test_add_data_func("/process/tcp/startup", GINT_TO_POINTER(CYLLENE_TRANSPORT_TCP), startup_failures);
     g_test_add_data_func("/process/ipc/startup", GINT_TO_POINTER(CYLLENE_TRANSPORT_IPC), startup_failures);
-    const struct { const char *path; GTestDataFunc test; } both[] = {
-        { "/process/crash-helpers", crash_helpers },
-        { "/process/idle-helpers", idle_helpers },
-        { "/input/drain-exit", input_drain_exit },
-        { "/editor/truncated-offsets", truncated_offsets },
-        { "/protocol/drain-exit", drain_exit },
-        { "/session/drain-exit", session_drain_exit },
-        { "/comm/drain-exit", comm_drain_exit },
-        { "/comm/truncated-status", comm_truncated },
-        { "/protocol/overlapping-probes", overlapping_probes },
-        { "/protocol/unique-reply", unique_reply },
-        { "/protocol/truncated-status", truncated_status },
-        { "/editor/truncated-match", truncated_match },
-    };
-    for (guint i = 0; i < G_N_ELEMENTS(both); i++) {
-        g_autofree char *tcp = g_strconcat(both[i].path, "/tcp", NULL);
-        g_autofree char *ipc = g_strconcat(both[i].path, "/ipc", NULL);
-        g_test_add_data_func(tcp, GINT_TO_POINTER(CYLLENE_TRANSPORT_TCP), both[i].test);
-        g_test_add_data_func(ipc, GINT_TO_POINTER(CYLLENE_TRANSPORT_IPC), both[i].test);
-    }
+    add_transports("/process/crash-helpers", crash_helpers);
+    add_transports("/process/idle-helpers", idle_helpers);
     int status = g_test_run();
     g_ptr_array_unref(specs);
     remove_tree(root);
