@@ -25,8 +25,9 @@ typedef struct {
 } CylleneEvent;
 
 /* Runs inline for blocking execution, or on the submitting main context for
- * sessions. All fields are borrowed for the callback only. Return FALSE with
- * an error to abort the session (e.g. a failed output sink). */
+ * sessions. Only the first matching shell execute_reply is delivered; IOPub
+ * output can follow until idle. All fields are borrowed for the callback only.
+ * Return FALSE with an error to abort the session (e.g. a failed output sink). */
 typedef gboolean (*CylleneEventFunc)(const CylleneEvent *event, gpointer data, GError **error);
 
 typedef enum {
@@ -198,7 +199,8 @@ typedef enum {
 CylleneInterruptMode cyllene_kernel_interrupt_mode(const CylleneKernel *kernel);
 guint cyllene_kernel_observations(const CylleneKernel *kernel);
 
-/* Shutdown is idempotent. Free also shuts down, but discards cleanup errors. */
+/* Shutdown is idempotent. Check for abnormal exit during shutdown, including
+ * while draining a request. Free also shuts down, but discards cleanup errors. */
 gboolean cyllene_kernel_shutdown(CylleneKernel *kernel, GError **error);
 void cyllene_kernel_free(CylleneKernel *kernel);
 G_DEFINE_AUTOPTR_CLEANUP_FUNC(CylleneKernel, cyllene_kernel_free)
@@ -359,7 +361,8 @@ gboolean cyllene_session_editor_is_current(CylleneSession *session, const Cyllen
                                            const CylleneEditorRequest *current);
 
 /* Stop accepting work, cancel unfinished requests and clean up on the worker.
- * Shutdown is idempotent and cannot itself be cancelled. Pending operations hold
+ * Shutdown is idempotent and cannot itself be cancelled. Check shutdown_finish
+ * for abnormal exit during cleanup, even after cancellation. Pending operations hold
  * references: explicitly shut down before releasing a busy session. */
 void cyllene_session_shutdown_async(CylleneSession *session, GAsyncReadyCallback callback,
                                     gpointer data);

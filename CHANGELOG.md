@@ -1,5 +1,12 @@
 # Cyllene changelog
 
+## Unreleased
+
+- On unexpected kernel exit, terminate helpers still in its owned process group before reaping the leader. This includes a kernel found to have exited cleanly before the shutdown request. Detached helpers are outside that group.
+- Report abnormal kernel exit during shutdown, including while interrupting a comm or draining an abandoned or interactive execution.
+- Accept a delayed startup idle across retries without combining different probes’ replies and statuses.
+- Deliver only the first matching shell reply. Reject embedded NULs that would truncate protocol statuses, editor insertions or completion range keys, without discarding ordinary output or extension data.
+
 ## 0.1.0 — First public beta (2026-12-26)
 
 Public versioning starts at 0.1.0. Earlier local packages were private development snapshots. They may have the same filename or a higher version number.

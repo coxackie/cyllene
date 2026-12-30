@@ -170,6 +170,35 @@ gboolean cy_process_start(CyProcess *p, const CylleneSpec *spec, const char *cwd
     return TRUE;
 }
 
+/* A pidfd alone doesn't reserve a numeric PGID after waitpid. Check that
+ * this is still our child and group leader, and leave it waitable until
+ * after signalling. Cyllene is the sole reaper of the spawned child. */
+static gboolean owns_group(const CyProcess *p, siginfo_t *info)
+{
+    if (p->pid <= 1)
+        return FALSE;
+    gboolean by_fd = p->pidfd >= 0;
+    for (;;) {
+        if (waitid(by_fd ? P_PIDFD : P_PID, by_fd ? p->pidfd : p->pid, info,
+                   WEXITED | WNOHANG | WNOWAIT) == 0)
+            return (!info->si_pid || info->si_pid == p->pid) && getpgid(p->pid) == p->pid;
+        if (by_fd && errno == EINVAL)  /* Linux 5.3 has pidfd_open but not P_PIDFD. */
+            by_fd = FALSE;
+        else if (errno != EINTR)
+            return FALSE;
+    }
+}
+
+gboolean cy_process_interrupt(const CyProcess *p, GError **error)
+{
+    siginfo_t info = {0};
+    if (!owns_group(p, &info)) {
+        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_CLOSED, "Kernel process group unavailable");
+        return FALSE;
+    }
+    return kill(-p->pid, SIGINT) == 0 || system_error(error, "Interrupting kernel");
+}
+
 static gboolean reap(CyProcess *p, GError **error)
 {
     int status;
@@ -183,13 +212,22 @@ static gboolean reap(CyProcess *p, GError **error)
     return g_spawn_check_wait_status(status, error);
 }
 
+static gboolean reap_exited(CyProcess *p, gboolean unexpected, GError **error)
+{
+    siginfo_t info = {0};
+    if (owns_group(p, &info) && info.si_pid &&
+        (unexpected || info.si_code != CLD_EXITED || info.si_status != 0))
+        kill(-p->pid, SIGKILL);
+    return reap(p, error);
+}
+
 void cy_process_unexpected_exit(CyProcess *p, GError **error)
 {
-    if (reap(p, error))
+    if (reap_exited(p, TRUE, error))
         g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_CLOSED, "Kernel exited unexpectedly");
 }
 
-static gboolean wait_for_exit(CyProcess *p, gint64 deadline)
+gboolean cy_process_wait_for_exit(const CyProcess *p, gint64 deadline)
 {
     if (p->pidfd < 0)
         return FALSE;
@@ -210,13 +248,13 @@ static gpointer reap_later(gpointer data)
 
 static gboolean stop_child(CyProcess *p, gint64 deadline, GError **error)
 {
-    if (wait_for_exit(p, deadline))
-        return reap(p, error);
+    if (cy_process_wait_for_exit(p, deadline))
+        return reap_exited(p, FALSE, error);
 
-    /* Never signal a process group after reaping its leader: the ID may be reused. */
-    if (kill(-p->pid, SIGKILL) < 0)
-        kill(p->pid, SIGKILL);
-    if (wait_for_exit(p, g_get_monotonic_time() + 5 * G_TIME_SPAN_SECOND)) {
+    siginfo_t info = {0};
+    if ((!owns_group(p, &info) || kill(-p->pid, SIGKILL) < 0) && p->pidfd >= 0)
+        pidfd_send_signal(p->pidfd, SIGKILL, NULL, 0);
+    if (cy_process_wait_for_exit(p, g_get_monotonic_time() + 5 * G_TIME_SPAN_SECOND)) {
         reap(p, NULL);
         g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_TIMED_OUT,
                             "Kernel shutdown timed out; forced termination");

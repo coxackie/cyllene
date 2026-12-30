@@ -8,6 +8,7 @@
 #include <signal.h>
 #include <string.h>
 #include <sys/pidfd.h>
+#include <sys/prctl.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #include <zmq.h>
@@ -89,6 +90,9 @@ static void setup(void)
     peer_fixture("cy-slow", "delayed-idle", "message");
     peer_fixture("cy-empty", "empty-features", "message");
     peer_fixture("cy-idle", "idle-exit", "message");
+    peer_fixture("cy-helpers", "helpers", "message");
+    peer_fixture("cy-overlap", "overlap", "message");
+    peer_fixture("cy-lost", "lost-busy-idle", "message");
     specs = cyllene_discover();
 }
 
@@ -179,6 +183,7 @@ static gboolean record(const CylleneEvent *event, gpointer data, GError **error)
 {
     (void)error;
     Trace *trace = data;
+    g_assert_nonnull(event->content);
     if (g_str_equal(event->type, "execute_reply")) {
         g_string_append(trace->reply, cy_string(event->content, "status"));
         return TRUE;
@@ -190,6 +195,8 @@ static gboolean record(const CylleneEvent *event, gpointer data, GError **error)
             g_cancellable_cancel(trace->interrupt);
     } else if (g_str_equal(name, "stream")) {
         g_assert_cmpstr(cy_string(event->content, "text"), ==, "late");
+    } else if (g_str_equal(name, "vendor_reply")) {
+        g_assert_cmpstr(event->content_json, ==, "{\"status\":\"a\\u0000b\"}");
     } else if (g_str_equal(name, "future_extension")) {
         g_assert_cmpint(json_object_get_int_member(event->content, "custom"), ==, 42);
     } else if (g_str_equal(name, "display_data")) {
@@ -321,6 +328,85 @@ static void protocol(gconstpointer data)
     g_autoptr(GError) error = NULL;
     g_assert_true(cyllene_kernel_shutdown(kernel, &error));
     g_assert_no_error(error);
+}
+
+static void overlapping_probes(gconstpointer data)
+{
+    CylleneTransport transport = GPOINTER_TO_INT(data);
+    const char *specs[] = { "cy-lost", "cy-overlap" };
+    for (guint i = 0; i < G_N_ELEMENTS(specs); i++) {
+        g_autoptr(CylleneKernel) kernel = start_peer(specs[i], transport);
+        g_assert_cmpstr(cyllene_kernel_info(kernel)->implementation, ==, i ? "first" : "second");
+        scenario(kernel, "reply-first", CYLLENE_OK, "ok", "busy stream future_extension idle");
+        g_assert_true(cyllene_kernel_shutdown(kernel, NULL));
+    }
+}
+
+static void unique_reply(gconstpointer data)
+{
+    g_autoptr(CylleneKernel) k = start_peer("cy-synthetic", GPOINTER_TO_INT(data));
+    scenario(k, "wrong-channel", CYLLENE_OK, "ok", "busy stream idle");
+    scenario(k, "duplicate", CYLLENE_CELL_ERROR, "error", "busy stream idle");
+    scenario(k, "ok-first", CYLLENE_OK, "ok", "busy stream idle");
+    scenario(k, "extensions", CYLLENE_OK, "ok", "busy vendor_reply stream idle");
+    g_assert_true(cyllene_kernel_shutdown(k, NULL));
+}
+
+static void truncated_status(gconstpointer data)
+{
+    const char *cases[] = { "nul-status", "nul-idle" };
+    for (guint i = 0; i < G_N_ELEMENTS(cases); i++) {
+        g_autoptr(CylleneKernel) k = start_peer("cy-synthetic", GPOINTER_TO_INT(data));
+        g_autoptr(GError) error = NULL;
+        CylleneExecution options = { .timeout_ms = 2000 };
+        g_assert_cmpint(cyllene_kernel_execute(k, cases[i], &options, NULL, &error), ==, CYLLENE_FAILED);
+        g_assert_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA);
+        g_clear_error(&error);
+        g_assert_true(cyllene_kernel_shutdown(k, &error));
+        g_assert_no_error(error);
+    }
+}
+
+static void truncated_offsets(gconstpointer data)
+{
+    g_autoptr(CylleneKernel) k = start_peer("cy-synthetic", GPOINTER_TO_INT(data));
+    const char *cases[] = { "nul-start", "nul-end", "nul-shadow" };
+    for (guint i = 0; i < G_N_ELEMENTS(cases); i++) {
+        CylleneEditorRequest request = { .code = cases[i], .cursor_pos = 1, .timeout_ms = 2000 };
+        g_autoptr(GError) error = NULL;
+        g_test_message("%s", request.code);
+        g_assert_null(cyllene_kernel_complete(k, &request, NULL, &error));
+        g_assert_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA);
+    }
+    CylleneEditorRequest request = { .code = "literal-match", .timeout_ms = 2000 };
+    g_autoptr(CylleneCompletion) valid = cyllene_kernel_complete(k, &request, NULL, NULL);
+    g_assert_nonnull(valid);
+    g_assert_cmpint(valid->cursor_start, ==, 0);
+    g_assert_cmpint(valid->cursor_end, ==, 0);
+    g_assert_nonnull(strstr(valid->reply.content_json, "cursor_end\\u0000suffix"));
+    g_assert_true(cyllene_kernel_shutdown(k, NULL));
+}
+
+static void truncated_match(gconstpointer data)
+{
+    g_autoptr(CylleneKernel) k = start_peer("cy-synthetic", GPOINTER_TO_INT(data));
+    g_autoptr(GError) error = NULL;
+    CylleneEditorRequest request = { .code = "nul-match", .timeout_ms = 2000 };
+    g_assert_null(cyllene_kernel_complete(k, &request, NULL, &error));
+    g_assert_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA);
+    g_clear_error(&error);
+    request.code = "nul-indent";
+    g_assert_null(cyllene_kernel_is_complete(k, &request, NULL, &error));
+    g_assert_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA);
+    g_clear_error(&error);
+    request.code = "literal-match";
+    g_autoptr(CylleneCompletion) c = cyllene_kernel_complete(k, &request, NULL, &error);
+    g_assert_no_error(error);
+    g_assert_cmpstr(c->matches[0], ==, "abc\\u0000suffix");
+    g_assert_cmpstr(c->matches[1], ==, "␀");
+    g_assert_nonnull(strstr(c->reply.content_json, "a\\u0000b"));
+    scenario(k, "extensions", CYLLENE_OK, "ok", "busy vendor_reply stream idle");
+    g_assert_true(cyllene_kernel_shutdown(k, NULL));
 }
 
 static void incomplete(gconstpointer data)
@@ -1021,6 +1107,120 @@ static void assert_peer_cleaned(const CylleneKernelInfo *info, CylleneTransport 
     }
 }
 
+typedef enum { CRASH, IDLE_EXIT, COOPERATIVE } HelperExit;
+
+static void check_helpers(CylleneTransport transport, HelperExit mode)
+{
+    /* Adopt only for this test so even orphaned helpers can be reaped here. */
+    int original;
+    g_assert_cmpint(prctl(PR_GET_CHILD_SUBREAPER, &original), ==, 0);
+    g_assert_cmpint(prctl(PR_SET_CHILD_SUBREAPER, 1), ==, 0);
+    g_autoptr(CylleneKernel) k = start_peer("cy-helpers", transport);
+    const CylleneKernelInfo *info = cyllene_kernel_info(k);
+    pid_t leader = json_object_get_int_member(info->content, "test_pid");
+    pid_t member = json_object_get_int_member(info->content, "member");
+    pid_t detached = json_object_get_int_member(info->content, "detached");
+    g_assert_cmpint(getpgid(member), ==, leader);
+    g_assert_cmpint(getsid(detached), ==, detached);
+    int member_fd = pidfd_open(member, 0), detached_fd = pidfd_open(detached, 0);
+    g_assert_cmpint(member_fd, >=, 0);
+    g_assert_cmpint(detached_fd, >=, 0);
+    g_autoptr(GError) error = NULL;
+    if (mode == CRASH) {
+        CylleneExecution options = { .timeout_ms = 2000 };
+        g_assert_cmpint(cyllene_kernel_execute(k, "crash", &options, NULL, &error), ==, CYLLENE_FAILED);
+        g_assert_error(error, G_SPAWN_EXIT_ERROR, 37);
+        g_clear_error(&error);
+    } else if (mode == IDLE_EXIT) {
+        /* Observe exit before Stop without consuming the engine's wait status. */
+        struct pollfd fd = { .fd = pidfd_open(leader, 0), .events = POLLIN };
+        g_assert_cmpint(fd.fd, >=, 0);
+        g_assert_cmpint(pidfd_send_signal(fd.fd, SIGUSR1, NULL, 0), ==, 0);
+        g_assert_cmpint(poll(&fd, 1, 1500), ==, 1);
+        close(fd.fd);
+        siginfo_t status = {0};
+        g_assert_cmpint(waitid(P_PID, leader, &status, WEXITED | WNOHANG | WNOWAIT), ==, 0);
+        g_assert_cmpint(status.si_code, ==, CLD_EXITED);
+        g_assert_cmpint(status.si_status, ==, 0);
+    }
+    gboolean stopped = cyllene_kernel_shutdown(k, &error);
+    assert_peer_cleaned(info, transport);
+    g_assert_true(cyllene_kernel_shutdown(k, NULL));
+    struct pollfd exited = { .fd = member_fd, .events = POLLIN };
+    int observed = poll(&exited, 1, mode == COOPERATIVE ? 0 : 1500);
+    struct pollfd other = { .fd = detached_fd, .events = POLLIN };
+    int affected = poll(&other, 1, 0);
+    if (!observed)
+        pidfd_send_signal(member_fd, SIGTERM, NULL, 0);
+    pidfd_send_signal(detached_fd, SIGTERM, NULL, 0);
+    int group_status, detached_status;
+    g_assert_cmpint(waitpid(member, &group_status, 0), ==, member);
+    g_assert_cmpint(waitpid(detached, &detached_status, 0), ==, detached);
+    close(member_fd);
+    close(detached_fd);
+    g_assert_cmpint(prctl(PR_SET_CHILD_SUBREAPER, original), ==, 0);
+    g_assert_cmpint(observed, ==, mode != COOPERATIVE);
+    g_assert_true(WIFSIGNALED(group_status));
+    g_assert_cmpint(WTERMSIG(group_status), ==, mode == COOPERATIVE ? SIGTERM : SIGKILL);
+    g_assert_cmpint(affected, ==, 0);
+    g_assert_true(WIFSIGNALED(detached_status) && WTERMSIG(detached_status) == SIGTERM);
+    g_assert_cmpint(stopped, ==, mode != IDLE_EXIT);
+    if (mode == IDLE_EXIT)
+        g_assert_error(error, G_IO_ERROR, G_IO_ERROR_CLOSED);
+    else
+        g_assert_no_error(error);
+}
+
+static void crash_helpers(gconstpointer data)
+{
+    check_helpers(GPOINTER_TO_INT(data), CRASH);
+}
+
+static void idle_helpers(gconstpointer data)
+{
+    check_helpers(GPOINTER_TO_INT(data), COOPERATIVE);
+    check_helpers(GPOINTER_TO_INT(data), IDLE_EXIT);
+}
+
+static void drain_exit(gconstpointer data)
+{
+    CylleneTransport transport = GPOINTER_TO_INT(data);
+    g_autoptr(CylleneKernel) k = start_peer("cy-idle", transport);
+    scenario(k, "interrupt-exit", CYLLENE_FAILED, "", "busy");
+    g_autoptr(GError) error = NULL;
+    g_assert_false(cyllene_kernel_shutdown(k, &error));
+    g_assert_error(error, G_SPAWN_EXIT_ERROR, 42);
+    assert_peer_cleaned(cyllene_kernel_info(k), transport);
+    g_assert_true(cyllene_kernel_shutdown(k, NULL));
+}
+
+static void expect_stop_exit(SessionTest *test, CylleneTransport transport)
+{
+    cyllene_session_shutdown_async(test->session, session_ready, test);
+    g_autoptr(GAsyncResult) result = wait_ready(test);
+    g_autoptr(GError) error = NULL;
+    g_assert_false(cyllene_session_shutdown_finish(test->session, result, &error));
+    g_assert_error(error, G_SPAWN_EXIT_ERROR, 42);
+    assert_peer_cleaned(cyllene_session_info(test->session), transport);
+    g_assert_cmpuint(test->exits, ==, 0);
+}
+
+static void session_drain_exit(gconstpointer data)
+{
+    CylleneTransport transport = GPOINTER_TO_INT(data);
+    SessionTest test = {0};
+    start_session(&test, "cy-idle", transport);
+    g_signal_connect(test.session, "kernel-exited", G_CALLBACK(kernel_exited), &test);
+    Request active;
+    submit(&test, &active, "interrupt-exit", NULL, NULL);
+    while (!active.trace.iopub->len)
+        g_main_context_iteration(test.context, TRUE);
+    expect_stop_exit(&test, transport);
+    expect_request(&active, CYLLENE_FAILED, G_IO_ERROR_CANCELLED, "", "busy");
+    session_stop(&test);
+    session_clear(&test);
+}
+
 static void session_interrupt_exit(gconstpointer data)
 {
     CylleneTransport transport = GPOINTER_TO_INT(data);
@@ -1446,6 +1646,33 @@ static void comm_wait(CommTest *t, const char *suffix)
 {
     while (!g_str_has_suffix(t->log->str, suffix))
         g_main_context_iteration(t->test.context, TRUE);
+}
+
+static void comm_truncated(gconstpointer data)
+{
+    CommTest t = {0};
+    comm_start_with_transport(&t, "cy-synthetic", GPOINTER_TO_INT(data));
+    comm_send(&t, "comm_msg", "nul-idle", 3000);
+    comm_wait(&t, "si");
+    g_assert_cmpstr(t.log->str, ==, "b!si");
+    g_assert_cmpint(cyllene_session_comm_state(t.test.session), ==, CYLLENE_COMM_READY);
+    Request run;
+    submit(&t.test, &run, "nul-idle", NULL, NULL);
+    expect_request(&run, CYLLENE_FAILED, G_IO_ERROR_INVALID_DATA, NULL, "busy stream");
+    g_assert_cmpstr(t.log->str, ==, "b!sibs!");
+    comm_stop(&t);
+}
+
+static void comm_drain_exit(gconstpointer data)
+{
+    CylleneTransport transport = GPOINTER_TO_INT(data);
+    CommTest t = {0};
+    comm_start_with_transport(&t, "cy-idle", transport);
+    g_signal_connect(t.test.session, "kernel-exited", G_CALLBACK(kernel_exited), &t.test);
+    comm_send(&t, "comm_msg", "interrupt-exit", 3000);
+    comm_wait(&t, "b");
+    expect_stop_exit(&t.test, transport);
+    comm_stop(&t);
 }
 
 static void comm_capture(void)
@@ -2224,6 +2451,26 @@ static void input_limits(void)
     session_clear(&test);
 }
 
+static void input_drain_exit(gconstpointer data)
+{
+    CylleneTransport transport = GPOINTER_TO_INT(data);
+    SessionTest test = {0};
+    start_session(&test, "cy-idle", transport);
+    g_signal_connect(test.session, "kernel-exited", G_CALLBACK(kernel_exited), &test);
+    InputTest run;
+    begin_input(&test, &run, "stdin-drain-exit", NULL, NULL, 0, TRUE);
+    wait_open(&run, 1);
+    Request queued;
+    submit(&test, &queued, "must-not-run", NULL, NULL);
+    SessionTest stop = test;
+    expect_stop_exit(&stop, transport);
+    end_input(&run, CYLLENE_FAILED, G_IO_ERROR_CANCELLED);
+    expect_request(&queued, CYLLENE_FAILED, G_IO_ERROR_CANCELLED, "", "");
+    session_stop(&test);
+    g_assert_cmpuint(test.exits, ==, 0);
+    session_clear(&test);
+}
+
 static void input_idle_exit_shutdown(void)
 {
     SessionTest test = {0};
@@ -2612,6 +2859,26 @@ int main(int argc, char **argv)
     g_test_add_data_func("/process/ipc/connection", GINT_TO_POINTER(CYLLENE_TRANSPORT_IPC), connection);
     g_test_add_data_func("/process/tcp/startup", GINT_TO_POINTER(CYLLENE_TRANSPORT_TCP), startup_failures);
     g_test_add_data_func("/process/ipc/startup", GINT_TO_POINTER(CYLLENE_TRANSPORT_IPC), startup_failures);
+    const struct { const char *path; GTestDataFunc test; } both[] = {
+        { "/process/crash-helpers", crash_helpers },
+        { "/process/idle-helpers", idle_helpers },
+        { "/input/drain-exit", input_drain_exit },
+        { "/editor/truncated-offsets", truncated_offsets },
+        { "/protocol/drain-exit", drain_exit },
+        { "/session/drain-exit", session_drain_exit },
+        { "/comm/drain-exit", comm_drain_exit },
+        { "/comm/truncated-status", comm_truncated },
+        { "/protocol/overlapping-probes", overlapping_probes },
+        { "/protocol/unique-reply", unique_reply },
+        { "/protocol/truncated-status", truncated_status },
+        { "/editor/truncated-match", truncated_match },
+    };
+    for (guint i = 0; i < G_N_ELEMENTS(both); i++) {
+        g_autofree char *tcp = g_strconcat(both[i].path, "/tcp", NULL);
+        g_autofree char *ipc = g_strconcat(both[i].path, "/ipc", NULL);
+        g_test_add_data_func(tcp, GINT_TO_POINTER(CYLLENE_TRANSPORT_TCP), both[i].test);
+        g_test_add_data_func(ipc, GINT_TO_POINTER(CYLLENE_TRANSPORT_IPC), both[i].test);
+    }
     int status = g_test_run();
     g_ptr_array_unref(specs);
     remove_tree(root);

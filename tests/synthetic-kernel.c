@@ -1,6 +1,7 @@
 /* Test-only Jupyter peer. Cell text selects a scenario; nothing is evaluated. */
 #include "wire.h"
 
+#include <signal.h>
 #include <string.h>
 #include <unistd.h>
 #include <zmq.h>
@@ -230,6 +231,8 @@ static void interactive(Peer *p, const char *parent, const char *code)
     g_auto(CyMessage) control = {0};
     receive(p, CY_CONTROL, &control);
     g_assert_cmpstr(cy_string(control.header, "msg_type"), ==, "interrupt_request");
+    if (g_str_equal(code, "stdin-drain-exit"))
+        _exit(42);
     zmq_pollitem_t stdin_item = { p->wire.sockets[CY_STDIN], 0, ZMQ_POLLIN, 0 };
     g_assert_cmpint(zmq_poll(&stdin_item, 1, 10), ==, 0);
     state(p, control.header_json, "idle");
@@ -261,6 +264,37 @@ static void execute(Peer *p, const char *parent, const char *code, const char *p
     }
     if (g_str_equal(code, "exit"))
         _exit(0);
+    if (g_str_equal(code, "crash"))
+        _exit(37);
+    if (g_str_equal(code, "duplicate") || g_str_equal(code, "ok-first") || g_str_equal(code, "wrong-channel")) {
+        gboolean first_ok = g_str_equal(code, "ok-first");
+        CyChannel channel = g_str_equal(code, "wrong-channel") ? CY_IOPUB : CY_SHELL;
+        const char *failure = "{\"status\":\"error\"}";
+        send_event(p, channel, parent, "execute_reply", first_ok ? ok : failure);
+        send_event(p, CY_SHELL, parent, "execute_reply", first_ok ? failure : ok);
+        g_usleep(30000);  /* Both replies precede the real idle. */
+        send_event(p, CY_IOPUB, parent, "stream", "{\"text\":\"late\"}");
+        state(p, parent, "idle");
+        return;
+    }
+    if (g_str_equal(code, "nul-status") || g_str_equal(code, "nul-idle")) {
+        gboolean idle = g_str_equal(code, "nul-idle");
+        if (idle)
+            send_event(p, CY_IOPUB, parent, "stream", "{\"text\":\"late\"}");
+        send_event(p, CY_SHELL, parent, "execute_reply", idle ? ok : "{\"sta\\u0074us\":\"ok\\u0000suffix\"}");
+        state(p, parent, idle ? "idle\\u0000suffix" : "idle");
+        return;
+    }
+    if (g_str_equal(code, "extensions")) {
+        state(p, "{}", "idle\\u0000suffix");
+        send_event(p, CY_IOPUB, parent, "complete_reply", "{\"matches\":[\"a\\u0000b\"]}");
+        send_event(p, CY_IOPUB, parent, "vendor_reply", "{\"status\":\"a\\u0000b\"}");
+        send_event(p, CY_SHELL, parent, "execute_reply",
+                   "{\"status\":\"ok\",\"vendor\":{\"status\":\"a\\u0000b\"}}");
+        send_event(p, CY_IOPUB, parent, "stream", "{\"text\":\"late\"}");
+        send_event(p, CY_IOPUB, parent, "status", "{\"execution_state\":\"idle\",\"x\":\"a\\u0000b\"}");
+        return;
+    }
     if (g_str_equal(code, "comms")) {
         send_parts(p, CY_IOPUB, "{}", "comm_open", "{ \"version\":\"2.1.0\" }",
                    "{\"comm_id\":\"id\",\"target_name\":\"probe\",\"data\":{\"raw\":\"a\\u0000b\"}}", 3);
@@ -451,6 +485,22 @@ static char *completion_reply(const char *code, gint64 cursor)
     };
     if (g_str_equal(code, "reject"))
         return g_strdup("{\"status\":\"error\",\"ename\":\"Unsupported\",\"evalue\":\"\",\"traceback\":[]}");
+    if (g_str_equal(code, "nul-start"))
+        return g_strdup("{\"status\":\"ok\",\"cursor_st\\u0061rt\\u0000suffix\":0,\"cursor_end\":1,"
+                        "\"matches\":[\"word\"],\"metadata\":{}}");
+    if (g_str_equal(code, "nul-end"))
+        return g_strdup("{\"status\":\"ok\",\"cursor_start\":0,\"cursor_end\\u0000suffix\":1,"
+                        "\"matches\":[\"word\"],\"metadata\":{}}");
+    if (g_str_equal(code, "nul-shadow"))
+        return g_strdup("{\"status\":\"ok\",\"cursor_start\":0,\"cursor_end\":1.0,\"cursor_end\\u0000x\":1,"
+                        "\"matches\":[\"word\"],\"metadata\":{}}");
+    if (g_str_equal(code, "nul-match"))
+        return g_strdup("{\"status\":\"ok\",\"cursor_start\":0,\"cursor_end\":0,"
+                        "\"matc\\u0068es\":[\"first\",\"abc\\u0000suffix\"],\"metadata\":{}}");
+    if (g_str_equal(code, "literal-match"))
+        return g_strdup("{\"status\":\"ok\",\"cursor_st\\u0061rt\":0,\"cursor_end\":0,"
+                        "\"matches\":[\"abc\\\\u0000suffix\",\"␀\"],\"metadata\":{\"matches\":\"a\\u0000b\","
+                        "\"cursor_end\\u0000suffix\":1}}");
     if (g_str_equal(code, "no-status"))
         return g_strdup("{\"cursor_start\":0,\"cursor_end\":0,\"matches\":[],\"metadata\":{}}");
     if (g_str_equal(code, "bad-json"))
@@ -547,6 +597,8 @@ static void editor(Peer *p, CyMessage *request, const char *parent, char **late)
             reply = "{\"status\":\"complete\"}";
         else if (g_str_equal(code, "Plot["))
             reply = "{\"status\":\"incomplete\",\"indent\":\" \\t  \"}";
+        else if (g_str_equal(code, "nul-indent"))
+            reply = "{\"status\":\"incomplete\",\"indent\":\"  \\u0000suffix\"}";
         else if (g_str_equal(code, "bad-indent"))
             reply = "{\"status\":\"incomplete\",\"indent\":\"  x\"}";
         else if (g_str_equal(code, "1 + ]"))
@@ -569,15 +621,21 @@ static void comm(Peer *p, const CyMessage *m, const char *parent, const char *pr
     if (g_str_equal(id, "silent"))
         return;
     state(p, parent, "busy");
-    if (g_str_equal(id, "handoff")) {
+    if (g_str_equal(id, "nul-idle")) {
+        state(p, parent, "idle\\u0000suffix");
+        send_event(p, CY_IOPUB, parent, "stream", "{\"text\":\"callback\"}");
+    } else if (g_str_equal(id, "handoff")) {
         /* Hold the final output and idle until a Run has reached the shell. */
         zmq_pollitem_t shell = { p->wire.sockets[CY_SHELL], 0, ZMQ_POLLIN, 0 };
         g_assert_cmpint(zmq_poll(&shell, 1, 2500), ==, 1);
         send_event(p, CY_IOPUB, parent, "stream", "{\"text\":\"callback\"}");
-    } else if (g_str_equal(id, "hang") || g_str_equal(id, "no-ack") || g_str_equal(id, "no-idle")) {
+    } else if (g_str_equal(id, "hang") || g_str_equal(id, "no-ack") || g_str_equal(id, "no-idle") ||
+               g_str_equal(id, "interrupt-exit")) {
         g_auto(CyMessage) control = {0};
         receive(p, CY_CONTROL, &control);
         g_assert_cmpstr(cy_string(control.header, "msg_type"), ==, "interrupt_request");
+        if (g_str_equal(id, "interrupt-exit"))
+            _exit(42);
         g_autofree char *header = cy_object_json(control.header);
         if (!g_str_equal(id, "no-ack"))
             send_event(p, CY_CONTROL, header, "interrupt_reply", "{\"status\":\"ok\"}");
@@ -611,6 +669,36 @@ static void comm(Peer *p, const CyMessage *m, const char *parent, const char *pr
     }
 }
 
+/* Only async-signal-safe operations in the child; acknowledge setsid before
+ * exposing the PID. Bound helper lifetime even if the test driver aborts. */
+static pid_t helper(gboolean detach)
+{
+    int ready[2];
+    g_assert_cmpint(pipe(ready), ==, 0);
+    pid_t pid = fork();
+    g_assert_cmpint(pid, >=, 0);
+    if (!pid) {
+        close(ready[0]);
+        alarm(10);
+        if ((detach && setsid() < 0) || write(ready[1], "!", 1) != 1)
+            _exit(1);
+        close(ready[1]);
+        pause();
+        _exit(2);
+    }
+    close(ready[1]);
+    char byte;
+    g_assert_cmpint(read(ready[0], &byte, 1), ==, 1);
+    close(ready[0]);
+    return pid;
+}
+
+static void exit_clean(int sig)
+{
+    (void)sig;
+    _exit(0);
+}
+
 static void serve(Peer *p, const char *handshake, const char *connection)
 {
     /* XPUB acknowledges the subscription explicitly, even on a slow machine. */
@@ -618,6 +706,7 @@ static void serve(Peer *p, const char *handshake, const char *connection)
     g_assert_cmpint(zmq_recv(p->wire.sockets[CY_IOPUB], &subscription, 1, 0), ==, 1);
     g_assert_cmpint(subscription, ==, 1);
     g_autofree char *first_probe = NULL;
+    guint probes = 0;
     g_autofree char *previous = NULL;
     g_autofree char *late = NULL;
     gboolean ready = FALSE;
@@ -645,8 +734,31 @@ static void serve(Peer *p, const char *handshake, const char *connection)
                 /* A matching busy rules out a lost subscription, even after the reply. */
                 state(p, parent, "busy");
                 g_usleep(120000);
-            } else if (g_str_equal(handshake, "idle-exit")) {
+            } else if (g_str_equal(handshake, "overlap") || g_str_equal(handshake, "lost-busy-idle")) {
+                /* Only one overlapping probe receives idle. Keep the first
+                 * waiting through two retries, or drop its idle entirely. */
+                probes++;
+                state(p, parent, "busy");
+                if (!first_probe) {
+                    first_probe = g_strdup(parent);
+                    send_event(p, channel, parent, "kernel_info_reply",
+                               "{\"status\":\"ok\",\"implementation\":\"first\"}");
+                    continue;
+                }
+                send_event(p, channel, parent, "kernel_info_reply",
+                           "{\"status\":\"ok\",\"implementation\":\"second\"}");
+                if (g_str_equal(handshake, "overlap") && probes < 3)
+                    continue;
+                state(p, g_str_equal(handshake, "overlap") ? first_probe : parent, "idle");
+                ready = TRUE;
+                continue;
+            } else if (g_str_equal(handshake, "idle-exit") || g_str_equal(handshake, "helpers")) {
                 g_autoptr(JsonObject) info = json_object_new();
+                if (g_str_equal(handshake, "helpers")) {
+                    json_object_set_int_member(info, "member", helper(FALSE));
+                    json_object_set_int_member(info, "detached", helper(TRUE));
+                    g_assert_true(signal(SIGUSR1, exit_clean) != SIG_ERR);
+                }
                 json_object_set_string_member(info, "status", "ok");
                 json_object_set_int_member(info, "test_pid", getpid());
                 json_object_set_string_member(info, "test_path", connection);

@@ -11,6 +11,7 @@ typedef struct {
     gboolean replied;
     gboolean ok;
     gboolean interrupted;
+    gboolean invalid;
 } CyPending;
 
 gboolean cy_pending_accept(CyPending *pending, CyChannel channel, const CylleneEvent *event);

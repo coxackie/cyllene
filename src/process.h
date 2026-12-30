@@ -16,6 +16,8 @@ typedef struct {
 
 gboolean cy_process_start(CyProcess *process, const CylleneSpec *spec, const char *cwd,
                           CylleneTransport transport, GError **error);
+gboolean cy_process_interrupt(const CyProcess *process, GError **error);
+gboolean cy_process_wait_for_exit(const CyProcess *process, gint64 deadline);
 void cy_process_unexpected_exit(CyProcess *process, GError **error);
 gboolean cy_process_close(CyProcess *process, gint64 deadline, GError **error);
 

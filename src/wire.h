@@ -22,7 +22,7 @@ typedef struct {
     char *header_json, *parent_json, *metadata_json, *content_json;
     GBytes **buffers;
     gsize n_buffers, size;
-    gboolean reserved;  /* Stdin/history traffic never goes to IOPub consumers. */
+    gboolean reserved;  /* Stdin/history and misplaced replies bypass IOPub consumers. */
     const char *loss;  /* Static reason for a discarded multipart message. */
 } CyMessage;
 

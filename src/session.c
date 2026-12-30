@@ -303,6 +303,7 @@ static void serve(CylleneKernel *kernel, GAsyncQueue *commands, int wake_fd,
                   GMainContext *owner, ExitNotice *notice)
 {
     gboolean failed = FALSE;
+    g_autoptr(GError) shutdown_error = NULL;
     for (;;) {
         g_async_queue_lock(commands);
         /* A query can detect idle death with more commands already queued.
@@ -350,7 +351,9 @@ static void serve(CylleneKernel *kernel, GAsyncQueue *commands, int wake_fd,
         CylleneResult result = CYLLENE_FAILED;
         if (tag == &shutdown_tag) {
             failed = TRUE;  /* The pidfd will be closed, even on shutdown failure. */
-            if (cyllene_kernel_shutdown(kernel, &error))
+            if (shutdown_error)
+                error = g_steal_pointer(&shutdown_error);
+            else if (cyllene_kernel_shutdown(kernel, &error))
                 g_task_return_boolean(task, TRUE);
         } else if (g_cancellable_is_cancelled(session->stop)) {
             g_set_error_literal(&error, G_IO_ERROR, G_IO_ERROR_CANCELLED, "Session is shutting down");
@@ -377,8 +380,14 @@ static void serve(CylleneKernel *kernel, GAsyncQueue *commands, int wake_fd,
                 Request *request = g_task_get_task_data(task);
                 g_autoptr(GError) cleanup = NULL;
                 if ((!session->comms->process->pid || request->run.policy.on_input) &&
-                    !cyllene_kernel_shutdown(kernel, &cleanup))
-                    g_prefix_error(&error, "Kernel cleanup failed (%s). ", cleanup->message);
+                    !cyllene_kernel_shutdown(kernel, &cleanup)) {
+                    /* Only a new exit during cleanup belongs to the first Stop,
+                     * not the Run that was cancelled or already saw an exit. */
+                    if (cleanup->domain == G_SPAWN_EXIT_ERROR || cleanup->domain == G_SPAWN_ERROR)
+                        shutdown_error = g_steal_pointer(&cleanup);
+                    else
+                        g_prefix_error(&error, "Kernel cleanup failed (%s). ", cleanup->message);
+                }
             }
         }
         if (tag == &execute_tag) {

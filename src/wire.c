@@ -221,6 +221,38 @@ static gboolean lossless_json(const char *text, gboolean integers)
     return g_utf8_validate(text, -1, NULL);
 }
 
+/* Only decision fields and editor insertions must survive conversion to C
+ * strings. On the rare escaped-NUL path compare those fields with a second
+ * parse where each real NUL is visible. This also handles escaped field names
+ * without treating NULs in nested MIME, metadata or extensions as errors. */
+static gboolean intact_fields(const CyMessage *m, const char *type)
+{
+    if (!strstr(m->content_json, "\\u0000"))
+        return TRUE;
+    g_autofree char *copy = g_strdup(m->content_json);
+    for (char *p = strchr(copy, '\\'); p; p = strchr(p + 2, '\\'))
+        if (g_str_has_prefix(p, "\\u0000"))
+            memcpy(p + 2, "2400", 4);
+    g_autoptr(JsonObject) visible = cy_parse_object(copy);
+    const char *key = g_str_equal(type, "status") ? "execution_state" : "status";
+    if (!visible || g_strcmp0(cy_string(visible, key), cy_string(m->content, key)))
+        return FALSE;
+    if (g_str_equal(type, "is_complete_reply"))
+        return !g_strcmp0(cy_string(visible, "indent"), cy_string(m->content, "indent"));
+    if (g_str_equal(type, "complete_reply")) {
+        const char *fields[] = { "matches", "cursor_start", "cursor_end" };
+        for (guint i = 0; i < G_N_ELEMENTS(fields); i++) {
+            JsonNode *a = json_object_get_member(m->content, fields[i]);
+            JsonNode *b = json_object_get_member(visible, fields[i]);
+            /* A truncated key can shadow a different or non-integer offset. */
+            if (a != b && (!a || !b || json_node_get_value_type(a) != json_node_get_value_type(b) ||
+                           !json_node_equal(a, b)))
+                return FALSE;
+        }
+    }
+    return TRUE;
+}
+
 gboolean cy_wire_receive(CyWire *wire, CyChannel channel, CyMessage *message, GError **error)
 {
     /* Routing identities precede the delimiter. Only the four original JSON
@@ -299,6 +331,17 @@ gboolean cy_wire_receive(CyWire *wire, CyChannel channel, CyMessage *message, GE
     gboolean history = g_strcmp0(type, "history_reply") == 0;
     message->reserved = history || g_strcmp0(type, "history_request") == 0 ||
                         g_strcmp0(type, "input_request") == 0 || g_strcmp0(type, "input_reply") == 0;
+    gboolean editor = type && (g_str_equal(type, "complete_reply") || g_str_equal(type, "inspect_reply") ||
+                               g_str_equal(type, "is_complete_reply"));
+    gboolean reply = editor || (type && (g_str_equal(type, "execute_reply") ||
+                                        g_str_equal(type, "kernel_info_reply") ||
+                                        g_str_equal(type, "interrupt_reply")));
+    /* Only known non-IOPub types are reserved, not arbitrary *_reply extensions. */
+    if (channel == CY_IOPUB && (message->reserved || reply || g_strcmp0(type, "shutdown_reply") == 0)) {
+        message->reserved = TRUE;
+        g_clear_pointer(&message->header, json_object_unref);
+        return TRUE;
+    }
     /* Authenticate first, then defer optional validation to the matching
      * operation. Never build a large JSON tree for an oversized prompt/result. */
     gboolean typed = history || stdin_channel;
@@ -317,9 +360,13 @@ gboolean cy_wire_receive(CyWire *wire, CyChannel channel, CyMessage *message, GE
      * late reply must not fail an unrelated execution. */
     if (channel == CY_STDIN || message->reserved)
         return TRUE;
-    if (channel == CY_SHELL && message->parent && type &&
-        (g_str_equal(type, "complete_reply") || g_str_equal(type, "inspect_reply") ||
-         g_str_equal(type, "is_complete_reply")))
+    if (message->parent && message->content && (reply || g_strcmp0(type, "status") == 0) &&
+        !intact_fields(message, type)) {
+        /* Keep routing intact: a stale reply cannot fail the current request. */
+        g_clear_pointer(&message->content, json_object_unref);
+        return TRUE;
+    }
+    if (channel == CY_SHELL && message->parent && editor)
         return TRUE;
     if (!message->header || !message->parent || !message->content) {
         g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA,

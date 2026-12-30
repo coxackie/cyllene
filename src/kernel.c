@@ -6,8 +6,6 @@
 #include "wire.h"
 
 #include <errno.h>
-
-#include <signal.h>
 #include <string.h>
 #include <sys/eventfd.h>
 #include <zmq.h>
@@ -49,13 +47,23 @@ gboolean cy_pending_accept(CyPending *p, CyChannel channel, const CylleneEvent *
         g_strcmp0(p->request, event->request) != 0)
         return FALSE;
     if (channel == CY_SHELL && g_str_equal(event->type, p->reply_type)) {
+        if (p->replied)
+            return FALSE;
+        if (!event->content && (g_str_equal(event->type, "execute_reply") ||
+                                g_str_equal(event->type, "kernel_info_reply"))) {
+            p->invalid = TRUE;
+            return FALSE;
+        }
         p->replied = TRUE;
         p->ok = g_strcmp0(cy_string(event->content, "status"), "ok") == 0;
     } else if (channel == CY_IOPUB) {
-        if (g_str_equal(event->type, "input_request") || g_str_equal(event->type, "input_reply") ||
-            g_str_equal(event->type, "history_request") || g_str_equal(event->type, "history_reply"))
+        if (g_str_equal(event->type, p->reply_type))
             return FALSE;
         if (g_str_equal(event->type, "status")) {
+            if (!event->content) {
+                p->invalid = TRUE;
+                return FALSE;
+            }
             const char *state = cy_string(event->content, "execution_state");
             p->busy |= g_strcmp0(state, "busy") == 0;
             p->idle |= g_strcmp0(state, "idle") == 0;
@@ -64,6 +72,12 @@ gboolean cy_pending_accept(CyPending *p, CyChannel channel, const CylleneEvent *
         return FALSE;
     }
     return TRUE;
+}
+
+static gboolean invalid_status(GError **error)
+{
+    g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA, "Truncated kernel status");
+    return FALSE;
 }
 
 void cy_kernel_attach(CylleneKernel *k, CyComms *comms)
@@ -95,6 +109,9 @@ static gboolean receive_message(CylleneKernel *k, CyChannel channel, CyMessage *
     if (m->loss)
         cy_message_clear(m);
     cy_comms_route(k->comms, m, k->wire.session, k->active_id, delivery);
+    /* Keep the parent for execution matching, but never deliver a partial status. */
+    if (delivery->message && !m->loss && !m->content)
+        m->loss = "Truncated kernel status";
     return TRUE;
 }
 
@@ -343,20 +360,35 @@ const CylleneKernelInfo *cyllene_kernel_info(const CylleneKernel *kernel)
     return &kernel->info;
 }
 
+typedef struct {
+    char *id;
+    CyPending pending;
+    CyMessage reply;
+} Probe;
+
+static void probe_clear(Probe *probe)
+{
+    g_free(probe->id);
+    cy_message_clear(&probe->reply);
+}
+G_DEFINE_AUTO_CLEANUP_CLEAR_FUNC(Probe, probe_clear)
+
 static gboolean handshake(CylleneKernel *k, gint64 deadline, GCancellable *cancel, GError **error)
 {
-    gboolean first = TRUE;
+    g_auto(Probe) retained = {0};
+    gint64 retry_ms = 500;
     while (g_get_monotonic_time() < deadline) {
-        g_autofree char *id = g_uuid_string_random();
-        CyPending probe = { .session = k->wire.session, .request = id,
-                            .reply_type = "kernel_info_reply" };
-        if (!cy_wire_send(&k->wire, CY_SHELL, id, "kernel_info_request", "{}", error))
+        g_auto(Probe) current = { .id = g_uuid_string_random() };
+        current.pending = (CyPending){ .session = k->wire.session, .request = current.id,
+                                       .reply_type = "kernel_info_reply" };
+        if (!cy_wire_send(&k->wire, CY_SHELL, current.id, "kernel_info_request", "{}", error))
             return FALSE;
-        g_auto(CyMessage) reply = {0};
-        gint64 until = deadline, early_retry = deadline;
-        while (!cy_pending_done(&probe)) {
+        gint64 partial = 0;
+        for (;;) {
             CyChannel channel;
-            gint64 wait_until = first && !probe.busy ? early_retry : until;
+            gboolean early = !retained.id && current.pending.replied && !current.pending.busy;
+            gint64 grace = (early ? 50 : retry_ms) * G_TIME_SPAN_MILLISECOND;
+            gint64 wait_until = partial ? MIN(deadline, partial + grace) : deadline;
             PollResult result = wait_for_input(k, FALSE, wait_until, cancel, NULL, &channel, error);
             if (result == EXPIRED)
                 break;
@@ -366,27 +398,39 @@ static gboolean handshake(CylleneKernel *k, gint64 deadline, GCancellable *cance
             if (!cy_wire_receive(&k->wire, channel, &message, error))
                 return FALSE;
             CylleneEvent event = event_from(&message);
-            if (!cy_pending_accept(&probe, channel, &event) || channel != CY_SHELL)
+            Probe *probe = retained.id && !g_strcmp0(event.request, retained.id) ? &retained : &current;
+            if (!cy_pending_accept(&probe->pending, channel, &event)) {
+                if (probe->pending.invalid)
+                    return invalid_status(error);
                 continue;
-            if (!probe.ok) {
-                g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_FAILED,
-                                    "Kernel rejected kernel_info_request");
-                return FALSE;
             }
-            /* Only retain the reply from the probe that also receives idle. */
-            cy_message_clear(&reply);
-            reply.content = g_steal_pointer(&message.content);
-            reply.content_json = g_steal_pointer(&message.content_json);
-            /* A reply without IOPub traffic may have beaten the subscription.
-             * Retry once promptly, but give a matching busy its full idle grace. */
-            until = MIN(deadline, after_ms(500));
-            early_retry = MIN(until, after_ms(50));
+            if (channel == CY_SHELL) {
+                if (!probe->pending.ok) {
+                    g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_FAILED,
+                                        "Kernel rejected kernel_info_request");
+                    return FALSE;
+                }
+                probe->reply.content = g_steal_pointer(&message.content);
+                probe->reply.content_json = g_steal_pointer(&message.content_json);
+            }
+            if (cy_pending_done(&probe->pending)) {
+                save_info(k, &probe->reply);
+                return TRUE;
+            }
+            /* Either half can be missing. Retry the first reply promptly
+             * without busy, but never keep extending the wait on traffic. */
+            if (probe == &current && !partial && (channel == CY_SHELL || g_str_equal(event.type, "status")))
+                partial = g_get_monotonic_time();
         }
-        if (cy_pending_done(&probe)) {
-            save_info(k, &reply);
-            return TRUE;
+        /* Keep one earlier candidate, preferring the first confirmed on both
+         * channels. Back off retries without abandoning a late matching idle. */
+        if (retained.id)
+            retry_ms = MIN(retry_ms * 2, 4000);
+        if (!retained.pending.busy || !retained.pending.replied) {
+            probe_clear(&retained);
+            retained = current;
+            current = (Probe){0};
         }
-        first = FALSE;
     }
     return timed_out(error, "startup");
 }
@@ -420,14 +464,8 @@ CylleneKernel *cyllene_kernel_start_with_transport(const CylleneSpec *spec, cons
 
 gboolean cy_kernel_interrupt(CylleneKernel *k, gint64 deadline, GCancellable *cancel, GError **error)
 {
-    if (!k->process.by_message) {
-        if (kill(-k->process.pid, SIGINT) == 0)
-            return TRUE;
-        int code = errno;
-        g_set_error(error, G_IO_ERROR, g_io_error_from_errno(code),
-                    "Interrupting kernel: %s", g_strerror(code));
-        return FALSE;
-    }
+    if (!k->process.by_message)
+        return cy_process_interrupt(&k->process, error);
 
     g_autofree char *id = g_uuid_string_random();
     if (!cy_wire_send(&k->wire, CY_CONTROL, id, "interrupt_request", "{}", error))
@@ -510,7 +548,7 @@ static gboolean collect(CylleneKernel *k, const CylleneExecution *options, CyBat
                         gint64 deadline, GCancellable *cancel, GError **error)
 {
     CyPending *p = &k->pending;
-    while (!cy_pending_done(p)) {
+    while (!p->invalid && !cy_pending_done(p)) {
         gboolean can_interrupt = p->busy && !p->interrupted && !p->idle && !p->replied;
         CyInputRun *run = k->input;
         /* Present pre-busy prompts only after routing and delivering busy, so
@@ -568,6 +606,8 @@ static gboolean collect(CylleneKernel *k, const CylleneExecution *options, CyBat
             return FALSE;
         }
     }
+    if (p->invalid)
+        return invalid_status(error);
     /* The last callback may cancel or exhaust the budget without another poll. */
     return check_budget(cancel, deadline, "execution", error);
 }
@@ -614,10 +654,12 @@ gboolean cy_kernel_query(CylleneKernel *k, CyQuery *query, const char *request_t
             continue;
         }
         CylleneEvent event = event_from(&message);
-        if (cy_pending_accept(&pending, channel, &event) && channel == CY_SHELL && !reply->header) {
+        if (cy_pending_accept(&pending, channel, &event) && channel == CY_SHELL) {
             *reply = message;
             message = (CyMessage){0};
         }
+        if (pending.invalid)
+            return invalid_status(error);
     }
     return check_budget(cancel, query->deadline, request_type, error);
 
@@ -781,20 +823,31 @@ gboolean cyllene_kernel_shutdown(CylleneKernel *k, GError **error)
         cy_comms_close(c);
     if (k->ready && k->process.pid) {
         deadline = after_ms(5000);
+        g_autoptr(GError) drain_error = NULL;
         if (c && c->busy && !c->interrupted)
-            cy_kernel_interrupt(k, after_ms(1000), NULL, NULL);
+            cy_kernel_interrupt(k, after_ms(1000), NULL, &drain_error);
         if (k->process.pid && k->active_id) {
             /* Cancellation stops delivering events, not ownership of the
              * request. Let an interrupted cell drain before closing shell. */
             g_autoptr(GCancellable) interrupt = g_cancellable_new();
             g_cancellable_cancel(interrupt);
             CylleneExecution drain = { .interrupt = interrupt };
-            collect(k, &drain, NULL, after_ms(2000), NULL, NULL);
+            g_clear_error(&drain_error);
+            collect(k, &drain, NULL, after_ms(2000), NULL, &drain_error);
         }
-        if (k->process.pid) {
+        /* An already-dead leader cannot be acknowledging this shutdown. */
+        if (k->process.pid && cy_process_wait_for_exit(&k->process, 0)) {
+            cy_process_unexpected_exit(&k->process, error);
+            sent = FALSE;
+        } else if (k->process.pid) {
             g_autofree char *id = g_uuid_string_random();
             sent = cy_wire_send(&k->wire, CY_CONTROL, id, "shutdown_request",
                                 "{\"restart\":false}", error);
+        } else if (drain_error && !g_error_matches(drain_error, G_IO_ERROR, G_IO_ERROR_CLOSED)) {
+            /* The drain already reaped this child. A normal exit during Stop
+             * is fine, but close can no longer report an abnormal wait status. */
+            g_propagate_error(error, g_steal_pointer(&drain_error));
+            sent = FALSE;
         }
     }
     gboolean stopped = cy_process_close(&k->process, sent ? deadline : 0, sent ? error : NULL);
