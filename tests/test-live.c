@@ -71,9 +71,28 @@ static void stopped(GObject *source, GAsyncResult *result, gpointer data)
     g_main_loop_quit(trial->loop);
 }
 
-static gboolean observe(const CylleneEvent *event, gpointer data, GError **error)
+static const char state[] = "[x + 1, pid, os.getpid()]";
+
+static gboolean check_state(const CylleneEvent *event, gpointer data, GError **error)
 {
     (void)error;
+    if (g_str_equal(event->type, "execute_result")) {
+        JsonObject *bundle = json_object_get_object_member(event->content, "data");
+        g_autoptr(JsonNode) result = json_from_string(json_object_get_string_member(bundle, "text/plain"), NULL);
+        g_assert_true(result && JSON_NODE_HOLDS_ARRAY(result));
+        JsonArray *values = json_node_get_array(result);
+        g_assert_cmpuint(json_array_get_length(values), ==, 3);
+        for (guint i = 0; i < 3; i++)
+            g_assert_true(json_node_get_value_type(json_array_get_element(values, i)) == G_TYPE_INT64);
+        g_assert_cmpint(json_array_get_int_element(values, 0), ==, 42);
+        g_assert_cmpint(json_array_get_int_element(values, 1), ==, json_array_get_int_element(values, 2));
+        *(gboolean *)data = TRUE;
+    }
+    return TRUE;
+}
+
+static gboolean observe(const CylleneEvent *event, gpointer data, GError **error)
+{
     AsyncTrial *trial = data;
     g_assert_true(g_main_context_is_owner(g_main_loop_get_context(trial->loop)));
     if (g_str_equal(event->type, "stream")) {
@@ -82,12 +101,8 @@ static gboolean observe(const CylleneEvent *event, gpointer data, GError **error
             g_cancellable_cancel(trial->cancel);
         else
             g_cancellable_cancel(trial->interrupt);
-    } else if (g_str_equal(event->type, "execute_result")) {
-        JsonObject *bundle = json_object_get_object_member(event->content, "data");
-        g_assert_cmpstr(json_object_get_string_member(bundle, "text/plain"), ==, "42");
-        trial->answered = TRUE;
     }
-    return TRUE;
+    return check_state(event, &trial->answered, error);
 }
 
 static void cell_done(GObject *source, GAsyncResult *result, gpointer data)
@@ -110,8 +125,7 @@ static void cell_done(GObject *source, GAsyncResult *result, gpointer data)
         g_assert_no_error(error);
         g_assert_true(g_cancellable_is_cancelled(trial->interrupt));
         g_assert_cmpint(status, ==, CYLLENE_CELL_ERROR);
-        cyllene_session_execute_async(session, "assert os.getpid() == pid; x + 1",
-                                      &options, NULL, cell_done, trial);
+        cyllene_session_execute_async(session, state, &options, NULL, cell_done, trial);
     }
 }
 
@@ -186,16 +200,21 @@ int main(int argc, char **argv)
     g_autofree char *second = g_async_queue_timeout_pop(started, 35 * G_TIME_SPAN_SECOND);
     g_assert_nonnull(second);
     g_assert_cmpstr(first, !=, second);
-    const char *check = "assert x + 1 == 42 and os.getpid() == pid";
-    result = cyllene_kernel_execute(kernel, check, &options, NULL, &error);
+    gboolean answered = FALSE;
+    options.on_event = check_state;
+    options.user_data = &answered;
+    result = cyllene_kernel_execute(kernel, state, &options, NULL, &error);
     gint64 finished = g_get_monotonic_time();
     g_thread_join(worker);
     g_assert_no_error(error);
     g_assert_cmpint(result, ==, CYLLENE_OK);
+    g_assert_true(answered);
     g_assert_cmpint(finished, <, trial.expired_at);
-    result = cyllene_kernel_execute(kernel, check, &options, NULL, &error);
+    answered = FALSE;
+    result = cyllene_kernel_execute(kernel, state, &options, NULL, &error);
     g_assert_no_error(error);
     g_assert_cmpint(result, ==, CYLLENE_OK);
+    g_assert_true(answered);
 
     /* A dead kernel cannot send idle or a shell reply. Report its exit code. */
     result = cyllene_kernel_execute(kernel, "os._exit(37)", &options, NULL, &error);

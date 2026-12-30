@@ -1,9 +1,9 @@
 # Cyllene · manual source and Arch packaging
 
-**0.1.0 beta · publication requires approval.** Follow the
+**0.1.1 beta · publication requires approval.** Follow the
 [release checklist](../CONTRIBUTING.md#release-checklist). The
 [Cyllene repository](https://github.com/coxackie/cyllene) and Arch package
-are both named `cyllene`. The release tag is `v0.1.0`. Preparing a source
+are both named `cyllene`. The planned tag is `v0.1.1`. Preparing a source
 archive or recipe does not tag, publish or install anything on the host.
 
 Keep maintenance records and the independent AUR checkout under the ignored
@@ -15,14 +15,14 @@ Inspect it for private reports, builds, connection files and user kernelspecs.
 ## Source and tests
 
 From a clean source root, `make distcheck` creates
-`build/dist/cyllene-0.1.0.tar.gz` and its `.sha256` file, extracts the archive,
+`build/dist/cyllene-0.1.1.tar.gz` and its `.sha256` file, extracts the archive,
 rebuilds the archive and compares bytes. It uses GNU Make, GNU tar, coreutils
 and gzip, not Git history. Keep `packaging/files` sorted and complete when
 adding or deleting files. Check links in the extracted [README](../README.md),
 [contributor guide](../CONTRIBUTING.md) and [changelog](../CHANGELOG.md).
 
 In an empty directory with just the archive and checksum, run
-`sha256sum -c cyllene-0.1.0.tar.gz.sha256`. Extract the verified archive and
+`sha256sum -c cyllene-0.1.1.tar.gz.sha256`. Extract the verified archive and
 run these commands from its root:
 
 ```sh
@@ -32,7 +32,9 @@ make PREFIX=/usr DESTDIR="$PWD/stage" install
 cmp LICENSE stage/usr/share/licenses/cyllene/LICENSE
 cmp docs/GPL-3.0.txt stage/usr/share/licenses/cyllene/GPL-3.0.txt
 cmp docs/GPL-3.0.txt stage/usr/share/doc/cyllene/docs/GPL-3.0.txt
-LD_LIBRARY_PATH="$PWD/stage/usr/lib" stage/usr/bin/cyllene --version
+LD_LIBRARY_PATH="$PWD/stage/usr/lib" stage/usr/bin/cyllene --version  # cyllene 0.1.1
+PKG_CONFIG_PATH="$PWD/stage/usr/lib/pkgconfig" pkg-config --modversion cyllene          # 0.1.1
+PKG_CONFIG_PATH="$PWD/stage/usr/lib/pkgconfig" pkg-config --variable=public_api cyllene # 0.1
 readelf -d stage/usr/bin/cyllene
 readelf -d stage/usr/lib/libcyllene.so.0
 make PREFIX=/usr DESTDIR="$PWD/stage" uninstall
@@ -49,9 +51,9 @@ installed kernels. Check that the source and package include both the
 The Arch recipe `packaging/PKGBUILD.in` declares `LGPL-3.0-or-later`.
 
 Run `make live SUITE=all` and `make live-comm SUITE=all` where trusted Python,
-Julia and R kernels are available. Check IPC separately. The optional Wolfram
-suite is not a prerequisite for the first beta. See [Testing](../docs/TESTING.md)
-for isolation, transport and licensed test requirements. Report
+Julia and R kernels are available. Check IPC separately. The Wolfram suite
+is optional. See [Testing](../docs/TESTING.md) for isolation, transport and
+licensed test requirements. Report
 skipped configurations and distinguish version guards from tests on actual
 minimum dependencies.
 
@@ -73,7 +75,7 @@ make aur-local
 )
 ```
 
-The `cyllene` package provides `cyllene-public-api=0.1`, matching the
+The `cyllene` **0.1.1-1** package provides `cyllene-public-api=0.1`, matching the
 `public_api=0.1` marker in `cyllene.pc`. Keep these exact markers in sync,
 independent of the release version. This lets pacman distinguish the public
 library from incompatible private builds with the same version and SONAME.
@@ -86,8 +88,8 @@ Rebuild [Iocaste](https://github.com/coxackie/iocaste) against this Cyllene.
 
 ## Manual AUR submission
 
-Only after release approval, manually tag `v0.1.0` and attach the **exact
-tested** `cyllene-0.1.0.tar.gz` and its `.sha256` file. Do not use a
+Only after release approval, create the annotated tag `v0.1.1` and attach the
+**exact tested** `cyllene-0.1.1.tar.gz` and its `.sha256` file. Do not use a
 GitHub-generated archive of the tag or replace an existing tag or asset.
 
 From that same reviewed tree, run `make aur`. The default `REPO` is

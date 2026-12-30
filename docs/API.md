@@ -15,7 +15,7 @@ kernels: their code runs with your permissions.
 Include `<cyllene/cyllene.h>`. The installed `cyllene.pc` reports the release version and a separate `public_api=0.1` marker for this beta. Match the marker exactly; it is not a minimum version. Earlier private builds can have the same or higher version and the same SONAME (`libcyllene.so.0`). **Check the marker as well as the version** and keep the headers, library and CLI from the same installation.
 
 ```sh
-pkg-config --modversion cyllene             # 0.1.0
+pkg-config --modversion cyllene             # 0.1.1
 pkg-config --variable=public_api cyllene    # 0.1
 pkg-config --atleast-version=0.1.0 cyllene &&
     test "$(pkg-config --variable=public_api cyllene)" = 0.1 &&

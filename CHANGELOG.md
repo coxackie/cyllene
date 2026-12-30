@@ -1,11 +1,20 @@
 # Cyllene changelog
 
-## Unreleased
+## 0.1.1 — Beta (2026-12-30)
+
+When [upgrading from 0.1.0](docs/GUIDE.md#install-and-uninstall), update the CLI and library together. The pkg-config marker remains `public_api=0.1` and the SONAME remains `libcyllene.so.0`. Check the shutdown result even after cancelling a request.
+
+### Kernel lifecycle and protocol fixes
 
 - On unexpected kernel exit, terminate helpers still in its owned process group before reaping the leader. This includes a kernel found to have exited cleanly before the shutdown request. Detached helpers are outside that group.
 - Report abnormal kernel exit during shutdown, including while interrupting a comm or draining an abandoned or interactive execution.
-- Accept a delayed startup idle across retries without combining different probes’ replies and statuses.
-- Deliver only the first matching shell reply. Reject embedded NULs that would truncate protocol statuses, editor insertions or completion range keys, without discarding ordinary output or extension data.
+- Accept a delayed startup `idle` across retries only when it matches the same probe’s reply.
+- Deliver only the first matching shell `execute_reply`. Continue to accept output until `idle`.
+- Reject embedded NULs that would truncate protocol statuses, editor insertions or completion range keys, without discarding ordinary output or extension data.
+
+### Testing
+
+- Build the [live test drivers](docs/TESTING.md) in C23. Only the optional load test adds a SQLite development dependency; Python is no longer needed to drive other kernels.
 
 ## 0.1.0 — First public beta (2026-12-26)
 

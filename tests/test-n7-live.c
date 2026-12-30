@@ -1,4 +1,4 @@
-/* Run only via n7-live.py: an ephemeral local kernelspec and in-memory history. */
+/* Run only via n7-live: an ephemeral local kernelspec and in-memory history. */
 #include <cyllene/cyllene.h>
 
 #include <string.h>
@@ -8,6 +8,7 @@
 typedef struct {
     CylleneSession *session;
     GAsyncResult *ready;
+    const char *expected_text;
     guint opened, closed;
     gboolean interrupted;
 } Trial;
@@ -56,6 +57,11 @@ static gboolean event(const CylleneEvent *event, gpointer data, GError **error)
     g_assert_null(strstr(event->content_json, CANARY));
     g_assert_false(g_str_has_prefix(event->type, "input_"));
     g_assert_false(g_str_has_prefix(event->type, "history_"));
+    if (t->expected_text && g_str_equal(event->type, "execute_result")) {
+        JsonObject *bundle = json_object_get_object_member(event->content, "data");
+        g_assert_cmpstr(json_object_get_string_member(bundle, "text/plain"), ==, t->expected_text);
+        t->expected_text = NULL;
+    }
     if (g_str_equal(event->type, "error"))
         t->interrupted |= g_strcmp0(json_object_get_string_member(event->content, "ename"), "KeyboardInterrupt") == 0;
     return TRUE;
@@ -74,6 +80,7 @@ static void execute(Trial *t, const char *code, gboolean interactive, gboolean s
     CylleneResult got = cyllene_session_execute_finish(t->session, result, &error);
     g_assert_no_error(error);
     g_assert_cmpint(got, ==, expected);
+    g_assert_null(t->expected_text);
 }
 
 static CylleneHistory *history(Trial *t, CylleneHistoryRequest *r, guint count)
@@ -109,13 +116,16 @@ int main(int argc, char **argv)
     gboolean message = g_str_equal(argv[2], "message");
     g_assert_cmpint(cyllene_session_interrupt_mode(t.session), ==,
                     message ? CYLLENE_INTERRUPT_MESSAGE : CYLLENE_INTERRUPT_SIGNAL);
-    execute(&t, "assert str(get_ipython().history_manager.hist_file) == ':memory:'", FALSE, FALSE, CYLLENE_OK);
+    t.expected_text = "':memory:'";
+    execute(&t, "str(get_ipython().history_manager.hist_file)", FALSE, FALSE, CYLLENE_OK);
     execute(&t, "input('off')", FALSE, FALSE, CYLLENE_CELL_ERROR);
-    execute(&t, "import getpass\nassert len(input('plain')) == 2\nassert input('empty') == ''\n"
-                "assert len(getpass.getpass('masked')) == 16", TRUE, FALSE, CYLLENE_OK);
+    t.expected_text = "(2, 0, 16)";
+    execute(&t, "import getpass\nlen(input('plain')), len(input('empty')), len(getpass.getpass('masked'))",
+            TRUE, FALSE, CYLLENE_OK);
     execute(&t, "getpass.getpass('wait')", TRUE, FALSE, CYLLENE_CELL_ERROR);
     g_assert_true(t.interrupted);
-    execute(&t, "assert len(input('again')) == 2", TRUE, FALSE, CYLLENE_OK);
+    t.expected_text = "2";
+    execute(&t, "len(input('again'))", TRUE, FALSE, CYLLENE_OK);
     g_assert_cmpuint(t.opened, ==, 5);
     const char *marker = "n7_marker = 40";
     execute(&t, marker, FALSE, TRUE, CYLLENE_OK);

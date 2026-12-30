@@ -1,4 +1,4 @@
-/* Run via tests/load.py for isolated per-kernel histories and cleanup checks. */
+/* Run via the load driver for isolated per-kernel histories and cleanup checks. */
 #include <cyllene/cyllene.h>
 #include <stdio.h>
 #include <stdlib.h>

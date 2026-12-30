@@ -278,13 +278,13 @@ static void kernel_info(void)
     g_assert_cmpstr(info->supported_features[1], ==, "future feature");
 }
 
-static char *info_output(const char *first, const char *second, const char *third, int status)
+static char *cli_output(const char *command, const char *first, const char *second, const char *third, int status)
 {
     g_autofree char *cli = g_test_build_filename(G_TEST_BUILT, "cyllene", NULL);
     g_autoptr(GError) error = NULL;
     g_autoptr(GSubprocess) child = g_subprocess_new(
         G_SUBPROCESS_FLAGS_STDOUT_PIPE | G_SUBPROCESS_FLAGS_STDERR_PIPE, &error,
-        cli, "info", first, second, third, NULL);
+        cli, command, first, second, third, NULL);
     g_assert_no_error(error);
     g_autofree char *out = NULL;
     g_autofree char *err = NULL;
@@ -297,6 +297,19 @@ static char *info_output(const char *first, const char *second, const char *thir
     else
         g_assert_cmpstr(err, ==, "");
     return g_steal_pointer(&out);
+}
+
+static void cli_options(void)
+{
+    g_autofree char *help = cli_output("--help", NULL, NULL, NULL, 0);
+    g_assert_nonnull(strstr(help, "Usage:"));
+    g_autofree char *version = cli_output("--version", NULL, NULL, NULL, 0);
+    g_assert_cmpstr(version, ==, "cyllene " CYLLENE_VERSION "\n");
+}
+
+static char *info_output(const char *first, const char *second, const char *third, int status)
+{
+    return cli_output("info", first, second, third, status);
 }
 
 static void info_cli(void)
@@ -2844,6 +2857,7 @@ int main(int argc, char **argv)
     g_test_add_func("/wire/signed-frames", wire_messages);
     g_test_add_func("/info/snapshot", kernel_info);
     g_test_add_func("/info/cli", info_cli);
+    g_test_add_func("/cli/options", cli_options);
     add_transports("/protocol", protocol);
     g_test_add_func("/protocol/delayed-idle", delayed_idle);
     g_test_add_data_func("/protocol/no-idle", "no-idle", incomplete);

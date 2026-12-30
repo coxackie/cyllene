@@ -29,11 +29,11 @@ PC := $(BUILD)/cyllene.pc
 CLI_RUNPATH ?= -Wl,-rpath,'$$ORIGIN'
 TEST := $(BUILD)/test-engine
 
-.PHONY: all install uninstall check live live-comm live-n7 live-python-isolated load sanitize clean
+.PHONY: all install uninstall check drivers probe live live-comm live-n7 live-python-isolated load sanitize clean
 all: $(CLI) $(INSTALL_CLI) $(PC) compile_flags.txt
 
-$(BUILD)/cli.o compile_flags.txt: private CPPFLAGS += -DCYLLENE_VERSION='"$(VERSION)"'
-$(BUILD)/cli.o compile_flags.txt: VERSION
+$(BUILD)/cli.o $(BUILD)/test-engine.o compile_flags.txt: private CPPFLAGS += -DCYLLENE_VERSION='"$(VERSION)"'
+$(BUILD)/cli.o $(BUILD)/test-engine.o compile_flags.txt: VERSION
 
 # Let clangd see the same include paths and C dialect as the compiler.
 compile_flags.txt: Makefile
@@ -95,30 +95,44 @@ $(TEST): $(BUILD)/test-engine.o $(ENGINE) | $(BUILD)/synthetic-kernel $(CLI)
 
 check: $(TEST) $(CLI)
 	$(TEST)
-	$(CLI) --help >/dev/null
-	version=$$($(CLI) --version) && test "$$version" = "cyllene $(VERSION)"
 
-$(BUILD)/test-live $(BUILD)/test-editor-live $(BUILD)/test-comm-live $(BUILD)/test-n7-live $(BUILD)/test-load: $(BUILD)/test-%: tests/test-%.c $(LIB) include/cyllene/cyllene.h
+LIVE_TESTS := $(addprefix $(BUILD)/test-,live editor-live comm-live n7-live load)
+$(LIVE_TESTS): $(BUILD)/test-%: tests/test-%.c $(LIB) include/cyllene/cyllene.h
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ $< -L$(BUILD) -lcyllene $(CLI_RUNPATH) $(LDLIBS)
+
+DRIVERS := $(addprefix $(BUILD)/,live load n7-live probe)
+DRIVER_OBJECTS := $(addsuffix .o,$(DRIVERS)) $(BUILD)/cell.o $(BUILD)/driver.o
+$(DRIVER_OBJECTS): $(BUILD)/%.o: tests/%.c | $(BUILD)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
+
+$(BUILD)/load.o: private CPPFLAGS += $(shell pkg-config --cflags sqlite3)
+$(BUILD)/load: private LDLIBS += $(shell pkg-config --libs sqlite3)
+$(BUILD)/live $(BUILD)/probe: $(BUILD)/cell.o
+$(DRIVERS): $(BUILD)/%: $(BUILD)/%.o $(BUILD)/driver.o
+	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
+
+# Build only. No live kernel starts without a separate explicit invocation.
+drivers: $(DRIVERS) $(LIVE_TESTS) $(CLI)
+probe: $(BUILD)/probe $(CLI)
 
 SUITE ?= python
 LIVE_API := $(if $(filter python all,$(SUITE)),$(BUILD)/test-live)
 LIVE_EDITOR := $(if $(filter python all wolfram,$(SUITE)),$(BUILD)/test-editor-live)
-live: $(CLI) $(LIVE_API) $(LIVE_EDITOR)
-	python3 tests/live.py $(CLI) $(SUITE) $(if $(TRANSPORT),--transport $(TRANSPORT)) \
+live: $(BUILD)/live $(CLI) $(LIVE_API) $(LIVE_EDITOR)
+	$< $(CLI) $(SUITE) $(if $(TRANSPORT),--transport $(TRANSPORT)) \
 		$(if $(LIVE_API),--api $(LIVE_API)) $(if $(LIVE_EDITOR),--editor $(LIVE_EDITOR))
 
-live-comm: $(CLI) $(BUILD)/test-comm-live
-	python3 tests/live.py $(CLI) $(SUITE) $(if $(TRANSPORT),--transport $(TRANSPORT)) --comm $(BUILD)/test-comm-live
+live-comm: $(BUILD)/live $(CLI) $(BUILD)/test-comm-live
+	$< $(CLI) $(SUITE) $(if $(TRANSPORT),--transport $(TRANSPORT)) --comm $(BUILD)/test-comm-live
 
-live-n7: $(BUILD)/test-n7-live
-	python3 -I -B tests/n7-live.py --live-python3 $<
+live-n7: $(BUILD)/n7-live $(BUILD)/test-n7-live
+	$< --live-python3 $(BUILD)/test-n7-live
 
-live-python-isolated: $(CLI) $(BUILD)/test-live $(BUILD)/test-editor-live $(BUILD)/test-comm-live
-	python3 -I -B tests/n7-live.py --regression $(or $(TRANSPORT),tcp) $^
+live-python-isolated: $(BUILD)/n7-live $(BUILD)/live $(CLI) $(BUILD)/test-live $(BUILD)/test-editor-live $(BUILD)/test-comm-live
+	$< --regression $(or $(TRANSPORT),tcp) $(CLI) $(BUILD)/test-live $(BUILD)/test-editor-live $(BUILD)/test-comm-live
 
-load: $(BUILD)/test-load
-	python3 tests/load.py $< $(if $(TRANSPORT),--transport $(TRANSPORT))
+load: $(BUILD)/load $(BUILD)/test-load
+	$< $(BUILD)/test-load $(if $(TRANSPORT),--transport $(TRANSPORT))
 
 sanitize:
 	$(MAKE) BUILD=build/sanitize SANITIZE=address,undefined check
@@ -126,7 +140,7 @@ sanitize:
 clean:
 	rm -rf build compile_flags.txt
 
--include $(ENGINE:.o=.d) $(BUILD)/cli.d $(BUILD)/test-engine.d
+-include $(ENGINE:.o=.d) $(BUILD)/cli.d $(BUILD)/test-engine.d $(DRIVER_OBJECTS:.o=.d)
 
 DIST_NAME := cyllene
 include packaging/release.mk

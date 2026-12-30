@@ -11,7 +11,7 @@ Use a C23 compiler, GNU Make, pkg-config, GLib/GIO (including `gio-unix-2.0`, GL
 ```sh
 make -j4
 make check                 # offline; no installed kernels needed
-build/cyllene --version    # cyllene 0.1.0
+build/cyllene --version    # cyllene 0.1.1
 build/cyllene --help
 build/cyllene list
 ```

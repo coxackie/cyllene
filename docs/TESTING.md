@@ -12,7 +12,9 @@ make check                    # GLib tests, no installed kernels needed
 make sanitize                 # separate ASan/UBSan build and offline tests
 ```
 
-The following **optional live tests** run real code and require Python 3 as a driver plus the selected kernels. No live suite runs as part of `make check` or packaging.
+The **optional live tests** run real code in the selected kernels. All test drivers are C23 programs using GLib/GIO and JSON-GLib. Python is needed only for a Python kernel or a kernel that uses it. No live suite runs as part of `make check` or packaging.
+
+`make drivers` builds all four drivers and their client executables without launching kernels. Only `build/load` needs SQLite 3 development files (`sqlite3` in pkg-config). Individual targets below build just what they need. Use `build/live --help`, `build/load --help` or `build/probe --help` for direct invocation; replace `build` with your `BUILD` directory if different.
 
 Before running `make live` or `make live-comm`, inspect `build/cyllene list` and check that you trust the selected registrations. Python uses the `python3` ID. The Julia and R suites each use the **first listed kernel whose language matches**, including in `SUITE=all`. To test a specific ID instead, see [Checking another kernel](#checking-another-kernel).
 
@@ -45,13 +47,13 @@ Additional paired cases (append `/tcp` or `/ipc` to select one):
 
 `build/test-engine -p /input` exercises both transports, exact signed parents, early and repeated prompts, one-shot actions, starvation, limits, races, recoverable interrupts, failure and cleanup. `-p /history` checks typed modes, bounds, malformed and late replies, supersession and recovery. `make live-n7` uses the public shared-library API, a trusted local `python3 -I -B` with `ipykernel`, two temporary unregistered specs (signal and message mode), private IPC, replaced environment, isolated profile and `HistoryManager.hist_file=:memory:` verified before querying. No terminal reads, saved answers or installed kernelspec launches. This test requires `ipykernel` but does not use the user's Python profile.
 
-`make live-python-isolated` runs the standard Python CLI, C API, editor and comm regressions from `tests/live.py` in subprocesses with a replaced environment. It defaults to TCP; use `TRANSPORT=ipc` for IPC. Like `live-n7`, it requires an already available, trusted `python3 -I -B` and `ipykernel`. Temporary kernelspecs select that interpreter, including the message-mode interrupt trial. HOME, profile, runtime, working directory and temporary files are private under `build/n7/`; history is configured in memory. The wrapper checks for leftover connections and history databases before removing the tree. Ordinary `make live` and `make live-comm` do **not** provide this isolation.
+`make live-python-isolated` runs the standard Python CLI, C API, editor and comm regressions through `build/live` in subprocesses with a replaced environment. It defaults to TCP; use `TRANSPORT=ipc` for IPC. Like `live-n7`, it requires an already available, trusted `python3 -I -B` and `ipykernel`. Temporary kernelspecs select that interpreter, including the message-mode interrupt trial. HOME, profile, runtime, working directory and temporary files are private under `build/n7/`; history is configured in memory. The wrapper checks for leftover connections and history databases before removing the tree. Ordinary `make live` and `make live-comm` do **not** provide this isolation.
 
 `build/test-engine -p /comm` checks ordered capture and late output, absent and old parents, editor interleaving, a client-side unknown-target close, malformed messages, byte and attachment limits, binary and empty frames, no echo, missing statuses, callback interruption, Run priority, Stop, failed Run behind a callback, idle death and restart. The TCP and IPC handoff tests pause delivery until the peer confirms the next Run, then reject the previous interrupt ID in signal and message mode. Missing interrupt replies and missing idle after interruption must not expose the next cell to a late interrupt. Exit tests check that pending, busy and timed-out gates are retired inside `kernel-exited` and that closed sessions still reject sends. `make live-comm` uses a real `m7.probe` target in the selected `SUITE` (`python` by default, `julia`, `r` or `all`). It sends 7, checks the kernel callback returned 49 before another execution, sends close and verifies a follow-up 42 and the execution count. These are generic comm tests, not widget compatibility checks. They require the selected registered kernels and their comm support, not `ipywidgets`. Neither the offline suite nor packaging starts these live tests.
 
 `build/test-engine -p /info` checks that only the completed handshake supplies the snapshot, that metadata survives shutdown, and that `info` handles omitted, empty and unfamiliar features and preserves extension data. Each live suite checks `info` and cleanup on the selected transport before running cells.
 
-Live tests use Python's standard library as a test driver only. They do not install or register kernels. Compare `build/cyllene list` with `jupyter kernelspec list --json` if the Jupyter CLI is available.
+The drivers do not install or register kernels. Compare `build/cyllene list` with `jupyter kernelspec list --json` if the Jupyter CLI is available.
 
 Each language suite interrupts a running cell, checks the kernel PID and saved state, and requires a successful follow-up request. IRkernel reports a shell `abort` without an IOPub error; IJulia can wrap `InterruptException` in `LoadError`. Python tests both signal and control-message interrupts, byte-for-byte delivery of a 2 MiB output burst, and shutdown with a blocked output pipe.
 
@@ -70,23 +72,27 @@ Each language suite interrupts a running cell, checks the kernel PID and saved s
 ```sh
 make load                                 # four Python kernels, default TCP
 make load TRANSPORT=ipc
-python3 tests/load.py build/test-load --transport ipc --work-us 0  # lightweight callbacks
-python3 tests/load.py build/test-load --transport ipc --soak       # one kernel, 5,000 cells
+build/load build/test-load --transport ipc --work-us 0  # lightweight callbacks
+build/load build/test-load --transport ipc --soak       # one kernel, 5,000 cells
 ```
 
-The load test runs 400 cells per kernel, verifies all 50 MiB of tagged stdout and times two 16 ms GLib timers at normal and simulated redraw priority. By default it adds 200 µs of work per event. The timings are observations, not pass thresholds or actual GTK frame times. The soak test samples client and kernel USS separately. Both modes use `python3` and temporary per-kernel IPython history databases to avoid SQLite contention. Use the Python driver rather than invoking `test-load` directly.
+The load test runs 400 cells per kernel, verifies all 50 MiB of tagged stdout and times two 16 ms GLib timers at normal and simulated redraw priority. By default it adds 200 µs of work per event. The timings are observations, not pass thresholds or actual GTK frame times. The soak test samples client and kernel USS separately. Both modes use the trusted `python3` registration and temporary per-kernel IPython history databases to avoid SQLite contention. Use `build/load` rather than invoking `test-load` directly: it checks the SQLite `history` row count in every database (four × 400 or one × 5,000), then removes the temporary profile. This is not the isolated Python suite.
 
 ## Checking another kernel
 
 Discovery is not a compatibility test. Select a trusted ID from `cyllene list` and provide one safe, repeatable cell and its expected text. No language-specific code is required in the engine. The default probe runs the cell once per listed client. It does **not** run every installed kernel.
 
 ```sh
-python3 tests/probe.py python3 'print(42)' 42 build/cyllene
-python3 tests/probe.py ir '6 * 7' '[1] 42' build/cyllene
-python3 tests/probe.py rust '6 * 7' 42 build/cyllene
+make probe                    # build only, no kernel launch
+build/probe python3 'print(42)' 42 build/cyllene
+build/probe ir '6 * 7' '[1] 42' build/cyllene
+build/probe rust '6 * 7' 42 build/cyllene
+build/probe --benchmark python3 '6 * 7' 42 build/cyllene
 ```
 
 The probe checks the CLI's JSON Lines for a consistent session, distinct requests, busy then idle, one successful shell reply (either arrival order relative to idle), no IOPub error and the expected text. It accepts `execute_result`, `display_data` or joined stdout and checks process and file cleanup. It uses default TCP, not IPC. A pass covers this workload only; a kernel without plain output needs a different workload or MIME check. State, error recovery, interrupts, restart and optional features need separate tests. Keep kernel-specific examples in tests, not client dispatch.
+
+`--benchmark` rotates the client order over four fresh sessions per client. It reports medians for time to first result, mean request time over 100 cells after five warmups, and client RSS/PSS/USS sampled after the first request. Supply one or more compatible CLI paths after the expected text. The probe uses normal kernel registrations and environment.
 
 ### Checking interruption and shutdown
 

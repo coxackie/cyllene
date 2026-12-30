@@ -43,7 +43,7 @@ Choose the [blocking API](docs/API.md#blocking-api) for a worker thread or
 The CLI uses the same library as [Iocaste](https://github.com/coxackie/iocaste),
 a native Jupyter notebook editor.
 
-**0.1.0 beta.** The API and ABI may change during the beta.
+**0.1.1 beta.** The API and ABI may change during the beta.
 [Install and uninstall](docs/GUIDE.md#install-and-uninstall) · [Arch Linux](docs/GUIDE.md#arch-linux)
 
 ---

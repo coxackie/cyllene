@@ -25,6 +25,10 @@ cancellation and process exit. Check both TCP and IPC where relevant. For
 session changes, check which context delivers the callback and what happens
 to pending requests and the child process on shutdown.
 
+Keep tests, fixtures and launchers in C23. Use language-specific code only
+for kernel configuration and cells. `make drivers` builds the optional live
+drivers without starting kernels; only the load driver needs SQLite 3.
+
 See [Testing](docs/TESTING.md) for test groups and optional live suites, or
 [Checking another kernel](docs/TESTING.md#checking-another-kernel) for a small probe.
 Live tests run real code as your user. Choose trusted kernels explicitly;
@@ -58,8 +62,8 @@ Contribute only material you can share under the [project license](LICENSE)
 
 ## Release checklist
 
-1. Check `VERSION`, the changelog, README examples, project URLs and
-   Arch metadata together. For the first beta use `0.1.0`, tag `v0.1.0` and
+1. Check `VERSION`, the dated changelog, README examples, project URLs and
+   Arch metadata together. For this beta use `0.1.1`, annotated tag `v0.1.1` and
    package `cyllene` with `PKGREL=1`. Review the SONAME, exported symbols and
    [pkg-config API marker](docs/API.md#linking) separately from the release number.
 2. Review the source manifest `packaging/files` and run `make distcheck`.

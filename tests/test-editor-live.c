@@ -1,4 +1,4 @@
-/* Run via tests/live.py. All queries and executions share one owned kernel. */
+/* Run via the live driver. All queries and executions share one owned kernel. */
 #include <cyllene/cyllene.h>
 #include <string.h>
 
